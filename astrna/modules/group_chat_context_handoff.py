@@ -397,6 +397,11 @@ class GroupChatContextHandoffModule:
         if channel is not None:
             self._invalidate_channel(channel)
 
+    def invalidate_platform(self, platform_id: str) -> None:
+        for channel in list(self._channels.values()):
+            if channel.umo.partition(":")[0] == platform_id:
+                self._invalidate_channel(channel)
+
     def _invalidate_channel(self, channel: ChannelState) -> None:
         channel.active = False
         for scope in list(channel.scopes.values()):

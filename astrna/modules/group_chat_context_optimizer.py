@@ -81,10 +81,23 @@ class GroupChatContextOptimizerModule:
     _original_on_req_llm: Any = None
     _original_handle_message: Any = None
     _original_remove_session: Any = None
+    _original_clear_session: Any = None
+    _original_clear_platform: Any = None
     _on_req_llm_wrapper: Any = None
     _handle_message_wrapper: Any = None
     _remove_session_wrapper: Any = None
+    _clear_session_wrapper: Any = None
+    _clear_platform_wrapper: Any = None
+    _callback_bindings: list[tuple[Any, str, Any, Any]] = []
     _active_module: GroupChatContextOptimizerModule | None = None
+    _deletion_sequence = 0
+    _deletion_tasks: set[asyncio.Task] = set()
+    _pending_session_deletions: dict[str, int] = {}
+    _pending_platform_deletions: dict[str, int] = {}
+    _session_generations: dict[str, int] = {}
+    _session_deletion_generations: dict[str, int] = {}
+    _platform_deletion_generations: dict[str, int] = {}
+    _clean_session_writes: dict[str, int] = {}
 
     def __init__(
         self,
@@ -108,6 +121,8 @@ class GroupChatContextOptimizerModule:
         self._persisted_state_loaded = kv_store is None
         self._persisted_state = build_empty_persisted_state()
         self._persisted_state_lock = asyncio.Lock()
+        self._persisted_state_read_failed = False
+        self._native_platform_clears: set[str] = set()
         self._session_persistence_locks: weakref.WeakValueDictionary[
             str,
             asyncio.Lock,
@@ -124,6 +139,8 @@ class GroupChatContextOptimizerModule:
         """仅复制边界时已经加载的 KV 来源；首次加载稍后统一通知协调器。"""
         if not self._persisted_state_loaded:
             return None
+        if self._session_is_pending_deleted(umo):
+            return []
         sessions = self._persisted_state.get("sessions", {})
         session = sessions.get(umo, {})
         values = sanitize_string_list(get_config_value(session, "records", []))
@@ -153,7 +170,22 @@ class GroupChatContextOptimizerModule:
         self._stop_scope.cancel_pending()
 
     async def drain_pending_operations(self, *, timeout: float | None = None) -> bool:
-        return await self._stop_scope.drain(timeout=timeout)
+        self.resume_pending_deletions()
+        stopped = await self._stop_scope.drain(timeout=timeout)
+        tasks = tuple(type(self)._deletion_tasks)
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        same_loop = [
+            task for task in tasks
+            if not task.done() and current_loop is not None and task.get_loop() is current_loop
+        ]
+        if same_loop:
+            await asyncio.wait(same_loop, timeout=timeout)
+        elif any(not task.done() for task in tasks) and timeout:
+            await asyncio.sleep(0)
+        return stopped and all(task.done() for task in tasks)
 
     def capture_lifecycle_token(self) -> StopAwareScopeToken:
         return self._stop_scope.capture_token()
@@ -188,6 +220,8 @@ class GroupChatContextOptimizerModule:
             return False
         original_handle_message = getattr(group_chat_context_cls, "handle_message", None)
         original_remove_session = getattr(group_chat_context_cls, "remove_session", None)
+        original_clear_session = getattr(group_chat_context_cls, "clear_session", None)
+        original_clear_platform = getattr(group_chat_context_cls, "clear_platform", None)
 
         if (
             module_cls._group_chat_context_cls is not None
@@ -234,6 +268,8 @@ class GroupChatContextOptimizerModule:
                     active_module = None
                 if active_module is not None and event_requests_stop(event):
                     return None
+                if active_module is not None and not active_module._handoff.event_is_current(event):
+                    return None
                 lifecycle_token = (
                     active_module.capture_lifecycle_token()
                     if active_module is not None
@@ -244,6 +280,9 @@ class GroupChatContextOptimizerModule:
                     and lifecycle_token is not None
                     and active_module.is_lifecycle_token_current(lifecycle_token)
                 ):
+                    umo = getattr(event, "unified_msg_origin", "")
+                    if umo:
+                        active_module.begin_group_session(umo)
                     await active_module.restore_group_context(
                         group_context_self,
                         event,
@@ -282,7 +321,66 @@ class GroupChatContextOptimizerModule:
             module_cls._handle_message_wrapper = astrna_group_context_handle_message
             group_chat_context_cls.handle_message = astrna_group_context_handle_message
 
-        if callable(original_remove_session) and module_cls._original_remove_session is None:
+        if callable(original_clear_session) and module_cls._original_clear_session is None:
+            module_cls._original_clear_session = original_clear_session
+
+            def astrna_group_context_clear_session(
+                group_context_self: Any,
+                umo: str,
+            ) -> Any:
+                active_module = module_cls._active_module
+                if not is_wrapper_active(astrna_group_context_clear_session):
+                    active_module = None
+                if active_module is None:
+                    return original_clear_session(group_context_self, umo)
+                platform_id = umo.partition(":")[0]
+                if platform_id in active_module._native_platform_clears:
+                    return original_clear_session(group_context_self, umo)
+                token = active_module.mark_session_deleted(group_context_self, umo)
+                active_module.schedule_session_deletion(umo, token)
+                return original_clear_session(group_context_self, umo)
+
+            astrna_group_context_clear_session._astrna_group_context_optimizer_patch = True
+            mark_wrapper_active(
+                astrna_group_context_clear_session,
+                original_clear_session,
+            )
+            module_cls._clear_session_wrapper = astrna_group_context_clear_session
+            group_chat_context_cls.clear_session = astrna_group_context_clear_session
+
+        if callable(original_clear_platform) and module_cls._original_clear_platform is None:
+            module_cls._original_clear_platform = original_clear_platform
+
+            def astrna_group_context_clear_platform(
+                group_context_self: Any,
+                platform_id: str,
+            ) -> Any:
+                active_module = module_cls._active_module
+                if not is_wrapper_active(astrna_group_context_clear_platform):
+                    active_module = None
+                if active_module is None:
+                    return original_clear_platform(group_context_self, platform_id)
+                token = active_module.mark_platform_deleted(platform_id)
+                active_module.schedule_platform_deletion(platform_id, token)
+                active_module._native_platform_clears.add(platform_id)
+                try:
+                    return original_clear_platform(group_context_self, platform_id)
+                finally:
+                    active_module._native_platform_clears.discard(platform_id)
+
+            astrna_group_context_clear_platform._astrna_group_context_optimizer_patch = True
+            mark_wrapper_active(
+                astrna_group_context_clear_platform,
+                original_clear_platform,
+            )
+            module_cls._clear_platform_wrapper = astrna_group_context_clear_platform
+            group_chat_context_cls.clear_platform = astrna_group_context_clear_platform
+
+        if (
+            callable(original_remove_session)
+            and not callable(original_clear_session)
+            and module_cls._original_remove_session is None
+        ):
             module_cls._original_remove_session = original_remove_session
 
             async def astrna_group_context_remove_session(
@@ -297,12 +395,13 @@ class GroupChatContextOptimizerModule:
                 umo = getattr(event, "unified_msg_origin", "")
                 if not umo:
                     return await original_remove_session(group_context_self, event)
-                active_module.invalidate_group_session(group_context_self, umo)
+                token = active_module.mark_session_deleted(group_context_self, umo)
                 async with active_module.get_session_persistence_lock(umo):
                     ret = await original_remove_session(group_context_self, event)
                     await active_module.delete_persisted_group_context(
                         event,
                         lock_held=True,
+                        deletion_token=token,
                     )
                     return ret
 
@@ -317,6 +416,8 @@ class GroupChatContextOptimizerModule:
         module_cls._active_module = self
         self._installed = True
         self._handoff.install()
+        self.rebind_conversation_callbacks()
+        self.resume_pending_deletions()
         if self.provider_id:
             self._log("info", "AstrNa 已启用群聊上下文优化。")
         elif not self._empty_provider_logged:
@@ -337,9 +438,21 @@ class GroupChatContextOptimizerModule:
 
     @classmethod
     def restore_patch(cls) -> None:
+        owner_module = cls._active_module
+        conversation_manager = getattr(
+            getattr(owner_module, "context", None),
+            "conversation_manager",
+            None,
+        )
         mark_wrapper_inactive(cls._on_req_llm_wrapper)
         mark_wrapper_inactive(cls._handle_message_wrapper)
         mark_wrapper_inactive(cls._remove_session_wrapper)
+        mark_wrapper_inactive(cls._clear_session_wrapper)
+        mark_wrapper_inactive(cls._clear_platform_wrapper)
+        for manager, attribute, original, wrapped in cls._callback_bindings:
+            if same_callable(getattr(manager, attribute, None), wrapped):
+                setattr(manager, attribute, original)
+        cls._callback_bindings.clear()
         if cls._group_chat_context_cls is not None and cls._original_on_req_llm is not None:
             current = getattr(cls._group_chat_context_cls, "on_req_llm", None)
             if same_callable(current, cls._on_req_llm_wrapper):
@@ -358,13 +471,52 @@ class GroupChatContextOptimizerModule:
                 cls._group_chat_context_cls.remove_session = unwrap_inactive_wrapper(
                     cls._original_remove_session,
                 )
+        for method, original_attr, wrapper_attr, callback_attr in (
+            (
+                "clear_session",
+                "_original_clear_session",
+                "_clear_session_wrapper",
+                "on_current_conversation_deleted",
+            ),
+            (
+                "clear_platform",
+                "_original_clear_platform",
+                "_clear_platform_wrapper",
+                "on_platform_conversations_deleted",
+            ),
+        ):
+            original = getattr(cls, original_attr)
+            wrapper = getattr(cls, wrapper_attr)
+            if cls._group_chat_context_cls is not None and original is not None:
+                current = getattr(cls._group_chat_context_cls, method, None)
+                if same_callable(current, wrapper):
+                    setattr(
+                        cls._group_chat_context_cls,
+                        method,
+                        unwrap_inactive_wrapper(original),
+                    )
+                callback = getattr(conversation_manager, callback_attr, None)
+                callback_owner = getattr(callback, "__self__", None)
+                if (
+                    isinstance(callback_owner, cls._group_chat_context_cls)
+                    and getattr(callback, "__func__", callback) is wrapper
+                ):
+                    setattr(
+                        conversation_manager,
+                        callback_attr,
+                        original.__get__(callback_owner, cls._group_chat_context_cls),
+                    )
         cls._group_chat_context_cls = None
         cls._original_on_req_llm = None
         cls._original_handle_message = None
         cls._original_remove_session = None
+        cls._original_clear_session = None
+        cls._original_clear_platform = None
         cls._on_req_llm_wrapper = None
         cls._handle_message_wrapper = None
         cls._remove_session_wrapper = None
+        cls._clear_session_wrapper = None
+        cls._clear_platform_wrapper = None
         cls._active_module = None
 
     async def optimize_on_req_llm(
@@ -613,6 +765,178 @@ class GroupChatContextOptimizerModule:
         except Exception:  # noqa: BLE001
             pass
 
+    def rebind_conversation_callbacks(self) -> None:
+        manager = getattr(self.context, "conversation_manager", None)
+        group_cls = type(self)._group_chat_context_cls
+        if manager is None or group_cls is None:
+            return
+        for attribute, method, original_attr, wrapper_attr in (
+            (
+                "on_current_conversation_deleted",
+                "clear_session",
+                "_original_clear_session",
+                "_clear_session_wrapper",
+            ),
+            (
+                "on_platform_conversations_deleted",
+                "clear_platform",
+                "_original_clear_platform",
+                "_clear_platform_wrapper",
+            ),
+        ):
+            current = getattr(manager, attribute, None)
+            owner = getattr(current, "__self__", None)
+            original = getattr(type(self), original_attr)
+            wrapper = getattr(type(self), wrapper_attr)
+            current_func = getattr(current, "__func__", current)
+            unwrapped = unwrap_inactive_wrapper(current)
+            stale_own_wrapper = (
+                current_func is not original
+                and getattr(current_func, "_astrna_group_context_optimizer_patch", False)
+                and not is_wrapper_active(current)
+                and getattr(unwrapped, "__func__", unwrapped) is original
+            )
+            if (
+                owner is None
+                or not isinstance(owner, group_cls)
+                or (current_func is not original and not stale_own_wrapper)
+                or getattr(wrapper, "__func__", wrapper) is None
+            ):
+                continue
+            wrapped = getattr(owner, method)
+            if getattr(wrapped, "__func__", wrapped) is not wrapper:
+                continue
+            setattr(manager, attribute, wrapped)
+            type(self)._callback_bindings.append(
+                (
+                    manager,
+                    attribute,
+                    original.__get__(owner, group_cls),
+                    wrapped,
+                ),
+            )
+
+    @classmethod
+    def next_deletion_token(cls) -> int:
+        cls._deletion_sequence += 1
+        return cls._deletion_sequence
+
+    def begin_group_session(self, umo: str) -> None:
+        cls = type(self)
+        platform_id = umo.partition(":")[0]
+        barrier = max(
+            cls._session_deletion_generations.get(umo, 0),
+            cls._platform_deletion_generations.get(platform_id, 0),
+        )
+        current = cls._session_generations.get(umo)
+        if current is None or current <= barrier:
+            cls._session_generations[umo] = cls.next_deletion_token()
+
+    def mark_session_deleted(self, group_context: Any, umo: str) -> int:
+        cls = type(self)
+        token = cls.next_deletion_token()
+        cls._session_generations[umo] = token
+        cls._session_deletion_generations[umo] = token
+        cls._pending_session_deletions[umo] = token
+        self.invalidate_group_session(group_context, umo)
+        return token
+
+    def mark_platform_deleted(self, platform_id: str) -> int:
+        cls = type(self)
+        token = cls.next_deletion_token()
+        cls._platform_deletion_generations[platform_id] = token
+        cls._pending_platform_deletions[platform_id] = token
+        self._handoff.invalidate_platform(platform_id)
+        return token
+
+    def resume_pending_deletions(self) -> None:
+        for umo, token in tuple(type(self)._pending_session_deletions.items()):
+            self.schedule_session_deletion(umo, token)
+        for platform_id, token in tuple(type(self)._pending_platform_deletions.items()):
+            self.schedule_platform_deletion(platform_id, token)
+
+    def schedule_session_deletion(self, umo: str, token: int) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self.register_deletion_task(
+            loop,
+            self.delete_session_after_clear(umo, token),
+        )
+
+    def schedule_platform_deletion(self, platform_id: str, token: int) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self.register_deletion_task(
+            loop,
+            self.delete_platform_after_clear(platform_id, token),
+        )
+
+    def register_deletion_task(self, loop: asyncio.AbstractEventLoop, operation: Any) -> None:
+        cls = type(self)
+        task = loop.create_task(operation)
+        cls._deletion_tasks.add(task)
+
+        def finished(completed: asyncio.Task) -> None:
+            cls._deletion_tasks.discard(completed)
+            if completed.cancelled():
+                return
+            error = completed.exception()
+            if error is not None:
+                self._log("debug", "AstrNa 删除持久化群聊上下文失败: %s", error)
+
+        task.add_done_callback(finished)
+
+    def _session_is_pending_deleted(self, umo: str) -> bool:
+        cls = type(self)
+        clean_write = cls._clean_session_writes.get(umo, 0)
+        session_token = cls._pending_session_deletions.get(umo)
+        platform_token = cls._pending_platform_deletions.get(umo.partition(":")[0])
+        return any(
+            token is not None and clean_write <= token
+            for token in (session_token, platform_token)
+        )
+
+    def _session_write_allowed(self, umo: str, generation: int) -> bool:
+        cls = type(self)
+        if generation != cls._session_generations.get(umo, 0):
+            return False
+        barrier = max(
+            cls._session_deletion_generations.get(umo, 0),
+            cls._platform_deletion_generations.get(umo.partition(":")[0], 0),
+        )
+        return not barrier or generation > barrier
+
+    async def delete_session_after_clear(self, umo: str, token: int) -> None:
+        async with self.get_session_persistence_lock(umo):
+            if type(self)._pending_session_deletions.get(umo) != token:
+                return
+            await self.remove_persisted_session(umo, deletion_token=token)
+
+    async def delete_platform_after_clear(self, platform_id: str, token: int) -> None:
+        if type(self)._pending_platform_deletions.get(platform_id) != token:
+            return
+        async with self._persisted_state_lock:
+            if type(self)._pending_platform_deletions.get(platform_id) != token:
+                return
+            state = await self._ensure_persisted_state_loaded_locked()
+            if self._persisted_state_read_failed:
+                return
+            sessions = dict(get_config_value(state, "sessions", {}))
+            for umo in tuple(sessions):
+                if (
+                    umo.partition(":")[0] == platform_id
+                    and type(self)._session_generations.get(umo, 0) <= token
+                ):
+                    sessions.pop(umo, None)
+            state["sessions"] = sessions
+            saved = await self._save_persisted_state_locked(state)
+        if saved and type(self)._pending_platform_deletions.get(platform_id) == token:
+            type(self)._pending_platform_deletions.pop(platform_id, None)
+
     async def persist_group_context(
         self,
         group_context: Any,
@@ -742,16 +1066,23 @@ class GroupChatContextOptimizerModule:
         event: Any,
         *,
         lock_held: bool = False,
+        deletion_token: int | None = None,
     ) -> None:
         umo = getattr(event, "unified_msg_origin", "")
         if not umo:
             return
         try:
             if lock_held:
-                await self.remove_persisted_session(umo)
+                await self.remove_persisted_session(
+                    umo,
+                    deletion_token=deletion_token,
+                )
             else:
                 async with self.get_session_persistence_lock(umo):
-                    await self.remove_persisted_session(umo)
+                    await self.remove_persisted_session(
+                        umo,
+                        deletion_token=deletion_token,
+                    )
         except Exception as exc:  # noqa: BLE001
             self._log("debug", "AstrNa 删除持久化群聊上下文失败: %s", exc)
 
@@ -836,13 +1167,13 @@ class GroupChatContextOptimizerModule:
         if not self._persistence_operation_current(
             event=event,
             lifecycle_token=lifecycle_token,
-        ):
+        ) or self._session_is_pending_deleted(umo):
             return None
         async with self._persisted_state_lock:
             if not self._persistence_operation_current(
                 event=event,
                 lifecycle_token=lifecycle_token,
-            ):
+            ) or self._session_is_pending_deleted(umo):
                 return None
             state = await self._ensure_persisted_state_loaded_locked(
                 event=event,
@@ -851,7 +1182,7 @@ class GroupChatContextOptimizerModule:
             if not self._persistence_operation_current(
                 event=event,
                 lifecycle_token=lifecycle_token,
-            ):
+            ) or self._session_is_pending_deleted(umo):
                 return None
             sessions = get_config_value(state, "sessions", {})
             if isinstance(sessions, dict):
@@ -868,16 +1199,17 @@ class GroupChatContextOptimizerModule:
         event: Any | None = None,
         lifecycle_token: StopAwareScopeToken | None = None,
     ) -> None:
+        generation = type(self)._session_generations.get(umo, 0)
         if not self._persistence_operation_current(
             event=event,
             lifecycle_token=lifecycle_token,
-        ):
+        ) or not self._session_write_allowed(umo, generation):
             return
         async with self._persisted_state_lock:
             if not self._persistence_operation_current(
                 event=event,
                 lifecycle_token=lifecycle_token,
-            ):
+            ) or not self._session_write_allowed(umo, generation):
                 return
             state = await self._ensure_persisted_state_loaded_locked(
                 event=event,
@@ -886,33 +1218,59 @@ class GroupChatContextOptimizerModule:
             if not self._persistence_operation_current(
                 event=event,
                 lifecycle_token=lifecycle_token,
-            ):
+            ) or not self._session_write_allowed(umo, generation):
                 return
             sessions = get_config_value(state, "sessions", {})
             if not isinstance(sessions, dict):
                 sessions = {}
+            sessions = dict(sessions)
             sessions[umo] = session
             state["sessions"] = trim_persisted_sessions(sessions)
             if not self._persistence_operation_current(
                 event=event,
                 lifecycle_token=lifecycle_token,
-            ):
+            ) or not self._session_write_allowed(umo, generation):
                 return
-            await self._save_persisted_state_locked(
+            saved = await self._save_persisted_state_locked(
                 state,
                 event=event,
                 lifecycle_token=lifecycle_token,
+                allow_pending={umo},
             )
+            if saved and self._session_write_allowed(umo, generation):
+                cls = type(self)
+                cls._clean_session_writes[umo] = generation
+                pending = cls._pending_session_deletions.get(umo)
+                if pending is not None and pending < generation:
+                    cls._pending_session_deletions.pop(umo, None)
 
-    async def remove_persisted_session(self, umo: str) -> None:
+    async def remove_persisted_session(
+        self,
+        umo: str,
+        *,
+        deletion_token: int | None = None,
+    ) -> None:
         async with self._persisted_state_lock:
+            if deletion_token is not None:
+                cls = type(self)
+                if cls._clean_session_writes.get(umo, 0) > deletion_token:
+                    if cls._pending_session_deletions.get(umo) == deletion_token:
+                        cls._pending_session_deletions.pop(umo, None)
+                    return
+                if cls._pending_session_deletions.get(umo) != deletion_token:
+                    return
             state = await self._ensure_persisted_state_loaded_locked()
-            sessions = get_config_value(state, "sessions", {})
-            if isinstance(sessions, dict) and umo in sessions:
-                sessions = dict(sessions)
-                sessions.pop(umo, None)
-                state["sessions"] = sessions
-                await self._save_persisted_state_locked(state)
+            if self._persisted_state_read_failed:
+                return
+            sessions = dict(get_config_value(state, "sessions", {}))
+            sessions.pop(umo, None)
+            state["sessions"] = sessions
+            saved = await self._save_persisted_state_locked(state)
+        if saved and (
+            deletion_token is None
+            or type(self)._pending_session_deletions.get(umo) == deletion_token
+        ):
+            type(self)._pending_session_deletions.pop(umo, None)
 
     async def ensure_persisted_state_loaded(self) -> dict[str, Any]:
         async with self._persisted_state_lock:
@@ -942,8 +1300,9 @@ class GroupChatContextOptimizerModule:
         try:
             state = await getter(GROUP_CONTEXT_PERSISTENCE_KEY, None)
         except Exception as exc:  # noqa: BLE001
+            self._persisted_state_read_failed = True
             self._log("debug", "AstrNa 读取持久化群聊上下文失败: %s", exc)
-            state = None
+            return self._persisted_state
 
         if not self._persistence_operation_current(
             event=event,
@@ -952,6 +1311,13 @@ class GroupChatContextOptimizerModule:
             return self._persisted_state
 
         self._persisted_state = normalize_persisted_state(state)
+        sessions = get_config_value(self._persisted_state, "sessions", {})
+        self._persisted_state["sessions"] = {
+            key: value
+            for key, value in sessions.items()
+            if not self._session_is_pending_deleted(key)
+        }
+        self._persisted_state_read_failed = False
         self._persisted_state_loaded = True
         self._handoff.resolve_persisted_history(self._persisted_state["sessions"])
         return self._persisted_state
@@ -966,25 +1332,35 @@ class GroupChatContextOptimizerModule:
         *,
         event: Any | None = None,
         lifecycle_token: StopAwareScopeToken | None = None,
-    ) -> None:
+        allow_pending: set[str] | None = None,
+    ) -> bool:
         if not self._persistence_operation_current(
             event=event,
             lifecycle_token=lifecycle_token,
         ):
-            return
+            return False
         self._persisted_state = normalize_persisted_state(state)
+        allowed = allow_pending or set()
+        sessions = get_config_value(self._persisted_state, "sessions", {})
+        self._persisted_state["sessions"] = {
+            key: value
+            for key, value in sessions.items()
+            if key in allowed or not self._session_is_pending_deleted(key)
+        }
         putter = getattr(self.kv_store, "put_kv_data", None)
         if not callable(putter):
-            return
+            return True
         if not self._persistence_operation_current(
             event=event,
             lifecycle_token=lifecycle_token,
         ):
-            return
+            return False
         try:
             await putter(GROUP_CONTEXT_PERSISTENCE_KEY, self._persisted_state)
         except Exception as exc:  # noqa: BLE001
             self._log("debug", "AstrNa 写入持久化群聊上下文失败: %s", exc)
+            return False
+        return True
 
     def prepare_main_history_contexts(
         self,

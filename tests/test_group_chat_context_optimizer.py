@@ -286,9 +286,23 @@ class DummyEvent:
 
 @pytest.fixture(autouse=True)
 def restore_patch():
+    def clear_deletion_state():
+        for name in (
+            "_deletion_tasks",
+            "_pending_session_deletions",
+            "_pending_platform_deletions",
+            "_session_generations",
+            "_session_deletion_generations",
+            "_platform_deletion_generations",
+            "_clean_session_writes",
+        ):
+            getattr(GroupChatContextOptimizerModule, name).clear()
+
     GroupChatContextOptimizerModule.restore_patch()
+    clear_deletion_state()
     yield
     GroupChatContextOptimizerModule.restore_patch()
+    clear_deletion_state()
 
 
 @pytest.fixture

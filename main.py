@@ -13,6 +13,7 @@ from .astrna.modules.dashboard_catalog import (
 )
 from .astrna.modules.dashboard_settings import apply_setting
 from .astrna.runtime import AstrNaRuntime
+from .astrna.utils.host_tools import prefetch_tool_settings, reset_tool_settings
 
 DASHBOARD_PLUGIN_NAME = "astrbot_plugin_AstrNa"
 
@@ -106,18 +107,22 @@ class AstrNa(Star):
             logger.warning(f"[AstrNa] 注册功能控制台 Web API 失败: {exc}")
 
     async def _webapi_dashboard_state(self):
-        return astrbot_web.json_response(
-            build_state(
-                self._shared_config,
-                version=self._plugin_version,
-                context=self.context,
-                capabilities={
-                    "unlock_group_sender_concurrency": (
-                        self.runtime.group_sender_concurrency_capability()
-                    ),
-                },
+        settings_token = await prefetch_tool_settings()
+        try:
+            return astrbot_web.json_response(
+                build_state(
+                    self._shared_config,
+                    version=self._plugin_version,
+                    context=self.context,
+                    capabilities={
+                        "unlock_group_sender_concurrency": (
+                            self.runtime.group_sender_concurrency_capability()
+                        ),
+                    },
+                )
             )
-        )
+        finally:
+            reset_tool_settings(settings_token)
 
     async def _webapi_dashboard_switch(self):
         try:
@@ -126,6 +131,7 @@ class AstrNa(Star):
             return astrbot_web.error_response("请求体不是合法 JSON", status_code=400)
         if not isinstance(payload, dict):
             return astrbot_web.error_response("请求体必须是 JSON 对象", status_code=400)
+        settings_token = await prefetch_tool_settings()
         try:
             result = await apply_switch(
                 self._shared_config,
@@ -146,6 +152,8 @@ class AstrNa(Star):
             return astrbot_web.error_response(
                 "配置保存失败，已恢复原状态", status_code=500
             )
+        finally:
+            reset_tool_settings(settings_token)
         return astrbot_web.json_response(result)
 
     async def _webapi_dashboard_setting(self):
@@ -155,6 +163,7 @@ class AstrNa(Star):
             return astrbot_web.error_response("请求体不是合法 JSON", status_code=400)
         if not isinstance(payload, dict):
             return astrbot_web.error_response("请求体必须是 JSON 对象", status_code=400)
+        settings_token = await prefetch_tool_settings()
         try:
             result = await apply_setting(
                 self._shared_config,
@@ -175,6 +184,8 @@ class AstrNa(Star):
             return astrbot_web.error_response(
                 "配置保存失败，已恢复原状态", status_code=500
             )
+        finally:
+            reset_tool_settings(settings_token)
         return astrbot_web.json_response(result)
 
     @filter.on_llm_request(priority=1000)

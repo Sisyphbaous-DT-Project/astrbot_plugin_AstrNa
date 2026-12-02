@@ -251,7 +251,7 @@ def test_catalog_template_does_not_block_registered_plugin(host, monkeypatch):
             )
         ],
     )
-    monkeypatch.setattr(dashboard_settings, "_tool_permission_snapshot", lambda: {})
+    monkeypatch.setattr(dashboard_settings, "_tool_permission_snapshot", lambda _tools=(): {})
     config = {"parallel_tool_use_allowlist": [plugin.name]}
     setting = dashboard_settings.build_feature_settings(
         config, "parallel_tool_use_enabled", context

@@ -160,6 +160,10 @@ class BlockingCompressProvider:
 class DummyContext:
     def __init__(self, providers=None):
         self.providers = providers or {}
+        self.conversation_manager = SimpleNamespace(
+            on_current_conversation_deleted=None,
+            on_platform_conversations_deleted=None,
+        )
 
     def get_provider_by_id(self, provider_id):
         return self.providers.get(provider_id)
@@ -234,6 +238,10 @@ def make_scheduler(group_context):
 
 @pytest.fixture(autouse=True)
 def restore_real_patches():
+    clear_originals = {
+        name: getattr(GroupChatContext, name, None)
+        for name in ("clear_session", "clear_platform")
+    }
     originals = (
         PipelineScheduler.execute,
         ToolLoopAgentRunner.reset,
@@ -249,6 +257,16 @@ def restore_real_patches():
         owner.terminate()
     GroupChatContextOptimizerModule.restore_patch()
     GroupChatContextHandoffModule.restore_patch()
+    for name in (
+        "_deletion_tasks",
+        "_pending_session_deletions",
+        "_pending_platform_deletions",
+        "_session_generations",
+        "_session_deletion_generations",
+        "_platform_deletion_generations",
+        "_clean_session_writes",
+    ):
+        getattr(GroupChatContextOptimizerModule, name, {}).clear()
     (
         PipelineScheduler.execute,
         ToolLoopAgentRunner.reset,
@@ -258,6 +276,9 @@ def restore_real_patches():
         GroupChatContext.handle_message,
         GroupChatContext.remove_session,
     ) = originals
+    for name, original in clear_originals.items():
+        if original is not None:
+            setattr(GroupChatContext, name, original)
 
 
 def build_module(providers=None, provider_id=""):
@@ -652,6 +673,242 @@ def test_direct_snapshot_does_not_include_records_during_kv_wait():
         provider, _ = await send_request(req)
         assert json.dumps(provider.calls[0]["contexts"]).count("new-during-kv") == 1
         module.terminate()
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.parametrize("fresh_module", [False, True])
+def test_late_bound_callbacks_survive_switch_and_reload(fresh_module):
+    if not callable(getattr(GroupChatContext, "clear_session", None)):
+        pytest.skip("当前宿主没有同步群上下文清理入口")
+
+    async def run_case():
+        event = make_event()
+        umo = event.unified_msg_origin
+        store = MemoryStore({
+            GROUP_CONTEXT_PERSISTENCE_KEY: {
+                "version": 1,
+                "sessions": {
+                    umo: {"records": ["old-record"], "record_ids": ["old"], "updated_at": 1}
+                },
+            },
+        })
+        context = DummyContext()
+        module = GroupChatContextOptimizerModule(
+            context=context, logger=DummyLogger(), kv_store=store,
+        )
+        module.install()
+        native = make_group_context()
+        manager = context.conversation_manager
+        manager.on_current_conversation_deleted = native.clear_session
+        manager.on_platform_conversations_deleted = native.clear_platform
+        stale = manager.on_current_conversation_deleted
+        original_session = GroupChatContextOptimizerModule._original_clear_session.__get__(
+            native, GroupChatContext
+        )
+        original_platform = GroupChatContextOptimizerModule._original_clear_platform.__get__(
+            native, GroupChatContext
+        )
+        module.terminate()
+        if fresh_module:
+            module = GroupChatContextOptimizerModule(
+                context=context, logger=DummyLogger(), kv_store=store,
+            )
+        module.install()
+        assert manager.on_current_conversation_deleted != stale
+        assert manager.on_current_conversation_deleted == native.clear_session
+        manager.on_current_conversation_deleted(umo)
+        assert await module.drain_pending_operations(timeout=1)
+        assert store.data[GROUP_CONTEXT_PERSISTENCE_KEY]["sessions"] == {}
+        module.terminate()
+        assert manager.on_current_conversation_deleted == original_session
+        assert manager.on_platform_conversations_deleted == original_platform
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.parametrize("mode", ["session", "platform"])
+def test_clear_callbacks_delete_cold_kv_and_restore_ownership(mode):
+    if not callable(getattr(GroupChatContext, "clear_session", None)):
+        pytest.skip("当前宿主没有同步群上下文清理入口")
+
+    async def run_case():
+        event = make_event()
+        umo = event.unified_msg_origin
+        cold_umo = "test:GroupMessage:cold"
+        other_umo = "other:GroupMessage:other"
+        sessions = {
+            key: {"records": [f"old-{key}"], "record_ids": [key], "updated_at": 1}
+            for key in (umo, cold_umo, other_umo)
+        }
+        store = MemoryStore({
+            GROUP_CONTEXT_PERSISTENCE_KEY: {"version": 1, "sessions": sessions}
+        })
+        native = make_group_context()
+        context = DummyContext()
+        manager = context.conversation_manager
+        original_session = native.clear_session
+        original_platform = native.clear_platform
+        manager.on_current_conversation_deleted = original_session
+        manager.on_platform_conversations_deleted = original_platform
+        module = GroupChatContextOptimizerModule(
+            context=context, logger=DummyLogger(), kv_store=store,
+        )
+        module.install()
+        assert manager.on_current_conversation_deleted == native.clear_session
+        assert manager.on_current_conversation_deleted != original_session
+        if mode == "session":
+            await native.remove_session(event)
+            expected = {cold_umo, other_umo}
+        else:
+            manager.on_platform_conversations_deleted("test")
+            expected = {other_umo}
+        assert await module.drain_pending_operations(timeout=1)
+        assert set(store.data[GROUP_CONTEXT_PERSISTENCE_KEY]["sessions"]) == expected
+        module.terminate()
+        assert manager.on_current_conversation_deleted == original_session
+        assert manager.on_platform_conversations_deleted == original_platform
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.parametrize("mode", ["stale_event", "unfinished_message"])
+def test_delete_survives_stale_or_unfinished_message(mode):
+    if not callable(getattr(GroupChatContext, "clear_session", None)):
+        pytest.skip("当前宿主没有同步群上下文清理入口")
+
+    async def run_case():
+        event = make_event()
+        umo = event.unified_msg_origin
+        store = MemoryStore({
+            GROUP_CONTEXT_PERSISTENCE_KEY: {
+                "version": 1,
+                "sessions": {
+                    umo: {"records": ["old-record"], "record_ids": ["old"], "updated_at": 1}
+                },
+            },
+        })
+        native = make_group_context()
+        context = DummyContext()
+        manager = context.conversation_manager
+        manager.on_current_conversation_deleted = native.clear_session
+        manager.on_platform_conversations_deleted = native.clear_platform
+        module = GroupChatContextOptimizerModule(
+            context=context, logger=DummyLogger(), kv_store=store,
+        )
+        module.install()
+        if mode == "stale_event":
+            module._handoff.observe_event(make_scheduler(native), event)
+        manager.on_current_conversation_deleted(umo)
+        if mode == "stale_event":
+            await native.handle_message(event)
+        else:
+            # 模拟新消息已进门推进代次，但尚未产生任何成功落盘写入。
+            module.begin_group_session(umo)
+        assert await module.drain_pending_operations(timeout=1)
+        assert store.data[GROUP_CONTEXT_PERSISTENCE_KEY]["sessions"] == {}
+        module.terminate()
+
+    asyncio.run(run_case())
+
+
+def test_clear_then_new_message_does_not_restore_old_records():
+    if not callable(getattr(GroupChatContext, "clear_session", None)):
+        pytest.skip("当前宿主没有同步群上下文清理入口")
+
+    async def run_case():
+        event = make_event(text="fresh-message")
+        umo = event.unified_msg_origin
+        store = MemoryStore({
+            GROUP_CONTEXT_PERSISTENCE_KEY: {
+                "version": 1,
+                "sessions": {
+                    umo: {"records": ["old-record"], "record_ids": ["old"], "updated_at": 1}
+                },
+            },
+        })
+        native = make_group_context()
+        context = DummyContext()
+        manager = context.conversation_manager
+        manager.on_current_conversation_deleted = native.clear_session
+        manager.on_platform_conversations_deleted = native.clear_platform
+        original_callback = manager.on_current_conversation_deleted
+        module = GroupChatContextOptimizerModule(
+            context=context, logger=DummyLogger(), kv_store=store,
+        )
+        module.install()
+        assert manager.on_current_conversation_deleted != original_callback
+        manager.on_current_conversation_deleted(umo)
+        scheduler = make_scheduler(native)
+        await execute_record(scheduler, native, event)
+        assert await module.drain_pending_operations(timeout=1)
+        persisted = store.data[GROUP_CONTEXT_PERSISTENCE_KEY]["sessions"][umo]
+        assert "old-record" not in persisted["records"]
+        assert any("fresh-message" in record for record in persisted["records"])
+        module.terminate()
+
+    asyncio.run(run_case())
+
+
+def test_pending_delete_survives_reload_and_foreign_callbacks():
+    if not callable(getattr(GroupChatContext, "clear_session", None)):
+        pytest.skip("当前宿主没有同步群上下文清理入口")
+
+    class GateStore(MemoryStore):
+        def __init__(self, initial):
+            super().__init__(initial)
+            self.put_started = asyncio.Event()
+            self.release_put = asyncio.Event()
+            self.blocked = False
+
+        async def put_kv_data(self, key, value):
+            if not self.blocked:
+                self.blocked = True
+                self.put_started.set()
+                await self.release_put.wait()
+            await super().put_kv_data(key, value)
+
+    async def run_case():
+        event = make_event()
+        umo = event.unified_msg_origin
+        store = GateStore({
+            GROUP_CONTEXT_PERSISTENCE_KEY: {
+                "version": 1,
+                "sessions": {
+                    umo: {"records": ["old-record"], "record_ids": ["old"], "updated_at": 1}
+                },
+            },
+        })
+        native = make_group_context()
+        context = DummyContext()
+        manager = context.conversation_manager
+        manager.on_current_conversation_deleted = native.clear_session
+        manager.on_platform_conversations_deleted = native.clear_platform
+        original_callback = manager.on_current_conversation_deleted
+        first = GroupChatContextOptimizerModule(
+            context=context, logger=DummyLogger(), kv_store=store,
+        )
+        first.install()
+        assert manager.on_current_conversation_deleted != original_callback
+        manager.on_current_conversation_deleted(umo)
+        await asyncio.wait_for(store.put_started.wait(), timeout=1)
+        first.terminate()
+        def foreign(_umo):
+            return None
+
+        manager.on_current_conversation_deleted = foreign
+        manager.on_platform_conversations_deleted = None
+        second = GroupChatContextOptimizerModule(
+            context=context, logger=DummyLogger(), kv_store=store,
+        )
+        second.install()
+        assert manager.on_current_conversation_deleted is foreign
+        store.release_put.set()
+        assert await first.drain_pending_operations(timeout=1)
+        assert store.data[GROUP_CONTEXT_PERSISTENCE_KEY]["sessions"] == {}
+        second.terminate()
+        assert manager.on_current_conversation_deleted is foreign
+        assert manager.on_platform_conversations_deleted is None
 
     asyncio.run(run_case())
 

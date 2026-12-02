@@ -73,7 +73,7 @@ class Event:
 
 
 class Manager(FunctionToolManager):
-    async def _check_tool_permission(self, name, context):
+    async def _check_tool_permission(self, name, context, resource_key=None):
         return None
 
 

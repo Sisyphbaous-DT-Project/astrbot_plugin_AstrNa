@@ -861,7 +861,7 @@ class LongReplyContextModule:
         lock_getter = getattr(group_chat_context, "_get_lock", None)
         records_map = getattr(group_chat_context, "raw_records", None)
         record_ids_map = getattr(group_chat_context, "_record_ids", None)
-        if not callable(lock_getter) or records_map is None:
+        if records_map is None:
             return
 
         try:
@@ -873,7 +873,7 @@ class LongReplyContextModule:
         except Exception:  # noqa: BLE001
             max_cnt = 300
 
-        async with lock_getter(umo):
+        def append_record() -> None:
             records = records_map[umo]
             records.append(record)
             while len(records) > max_cnt:
@@ -886,6 +886,12 @@ class LongReplyContextModule:
                         record_ids.popleft()
                 except Exception:  # noqa: BLE001
                     pass
+
+        if callable(lock_getter):
+            async with lock_getter(umo):
+                append_record()
+        else:
+            append_record()
 
         persist_callback = self.group_context_persist_callback
         if callable(persist_callback):

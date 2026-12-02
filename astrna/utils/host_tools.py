@@ -1,7 +1,9 @@
-"""AstrBot 内置及运行时工具来源的兼容探测。"""
+"""AstrBot 内置及运行时工具来源与资源设置的兼容探测。"""
 
 from __future__ import annotations
 
+import inspect
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any
 
@@ -74,3 +76,67 @@ def iter_host_builtin_tools(manager: Any) -> list[Any]:
 def is_host_runtime_tool(tool: Any) -> bool:
     """只探测宿主精确类；调用方须先排除插件登记和权限代理。"""
     return type(tool) in _runtime_tool_classes()
+
+
+_TOOL_SETTINGS_SCOPE = "global_resource_settings"
+_prefetched_tool_settings: ContextVar[dict[tuple[str, str, str], Any] | None] = (
+    ContextVar("astrna_tool_settings", default=None)
+)
+
+
+def tool_resource_key(tool: Any) -> str | None:
+    resource_key = getattr(getattr(tool, "resource_ref", None), "key", None)
+    if isinstance(resource_key, str) and resource_key:
+        return resource_key
+    try:
+        from astrbot.core.resource_settings import tool_ref  # type: ignore
+
+        resource_key = tool_ref(tool).key
+    except Exception:  # noqa: BLE001 - 旧宿主没有资源级身份
+        return None
+    return resource_key if isinstance(resource_key, str) and resource_key else None
+
+
+def read_tool_setting(
+    key: str,
+    default: Any,
+    *,
+    scope: str,
+    scope_id: str,
+) -> Any:
+    prefetched = _prefetched_tool_settings.get()
+    if prefetched is not None:
+        value = prefetched.get((scope, scope_id, key), default)
+        return default if value is None else value
+    from astrbot.core import sp  # type: ignore
+
+    return sp.get(key, default, scope=scope, scope_id=scope_id)
+
+
+async def prefetch_tool_settings() -> Any:
+    """在异步控制台入口预取资源设置，同步构建函数随后复用本任务快照。"""
+    try:
+        from astrbot.core import sp  # type: ignore
+
+        values: dict[tuple[str, str, str], Any] = {}
+        rows = await sp.range_get_async(_TOOL_SETTINGS_SCOPE, "global")
+        for row in rows:
+            value = getattr(row, "value", {})
+            if isinstance(value, dict) and "val" in value:
+                values[(_TOOL_SETTINGS_SCOPE, "global", row.key)] = value["val"]
+        for key in ("tool_permissions", "inactivated_llm_tools"):
+            legacy = await sp.get_async(_TOOL_SETTINGS_SCOPE, "legacy", key, None)
+            values[(_TOOL_SETTINGS_SCOPE, "legacy", key)] = legacy
+            if legacy is not None:
+                continue
+            old = sp.global_get(key, None)
+            if inspect.isawaitable(old):
+                old = await old
+            values[("global", "global", key)] = old
+        return _prefetched_tool_settings.set(values)
+    except Exception:  # noqa: BLE001 - 旧宿主或读取失败时保留同步降级
+        return _prefetched_tool_settings.set(None)
+
+
+def reset_tool_settings(token: Any) -> None:
+    _prefetched_tool_settings.reset(token)

@@ -781,6 +781,39 @@ def test_empty_or_unsupported_output_is_failure():
     assert all("未取得可用结果" in item["result"] for item in payload["results"])
 
 
+@pytest.mark.parametrize(
+    ("structured", "with_text", "expected"),
+    [
+        ({"answer": 42}, False, '{"answer": 42}'),
+        ({}, False, "{}"),
+        ({"ignored": True}, True, "plain"),
+    ],
+)
+def test_structured_tool_result_is_used_only_without_text(
+    structured, with_text, expected
+):
+    tool = fake_tool("structured")
+    binding, context, executor, _hooks, _manager = build_binding([tool])
+    content = (
+        [mcp.types.TextContent(type="text", text="plain")] if with_text else []
+    )
+    executor.outputs = {
+        "structured": [
+            mcp.types.CallToolResult(
+                content=content,
+                structuredContent=structured,
+            )
+        ]
+    }
+
+    payload = result_payload(
+        call_bound(binding, context, make_batch(("structured", {})))
+    )
+
+    assert payload["results"][0]["ok"] is True
+    assert payload["results"][0]["result"] == expected
+
+
 def test_call_tool_result_is_error_is_not_reported_as_success():
     tool = fake_tool("reported_error")
     binding, context, executor, _hooks, _manager = build_binding([tool])
@@ -976,6 +1009,39 @@ def test_new_runtime_coexists_with_old_and_old_exit_does_not_remove_new(monkeypa
     assert ParallelToolUseModule._active_module is new
     new.terminate()
     assert manager.func_list == []
+
+
+@pytest.mark.parametrize(
+    ("resource", "legacy", "old", "expected"),
+    [
+        ({"enabled": False}, [], [], False),
+        ({"permission": "admin"}, [], [PARALLEL_TOOL_NAME], True),
+        ({}, None, [PARALLEL_TOOL_NAME], False),
+    ],
+)
+def test_persisted_active_uses_resource_then_legacy_fields(
+    monkeypatch, resource, legacy, old, expected
+):
+    monkeypatch.undo()
+    key = "plugin/astrna/tools/astrna_parallel_tool_use"
+    monkeypatch.setattr(
+        ParallelToolUseTool,
+        "resource_ref",
+        SimpleNamespace(key=key),
+        raising=False,
+    )
+    values = {
+        ("global_resource_settings", "global", key): resource,
+        ("global_resource_settings", "legacy", "inactivated_llm_tools"): legacy,
+        ("global", "global", "inactivated_llm_tools"): old,
+    }
+    sp = SimpleNamespace(
+        get=lambda tool_key, default=None, scope=None, scope_id=None: values.get(
+            (scope, scope_id, tool_key), default
+        )
+    )
+    monkeypatch.setitem(sys.modules, "astrbot.core", SimpleNamespace(sp=sp))
+    assert ptu._persisted_parallel_tool_active() is expected
 
 
 def test_persisted_inactive_state_overrides_old_runtime_object(monkeypatch):
@@ -1916,6 +1982,62 @@ def test_nested_plugin_package_import_does_not_require_top_level_astrna():
         timeout=30,
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
+@pytest.mark.parametrize(
+    ("legacy_permission", "resource_permission", "expected_ok"),
+    [("member", "admin", False), ("admin", "member", True)],
+)
+def test_real_resource_permission_overrides_legacy_rule(
+    monkeypatch, legacy_permission, resource_permission, expected_ok
+):
+    if not os.environ.get("ASTRBOT_SOURCE_PATH"):
+        pytest.skip("未绑定 AstrBot 源码")
+    from astrbot.core import sp
+    from astrbot.core.agent.tool import FunctionTool
+    from astrbot.core.provider.func_tool_manager import FunctionToolManager
+    ResourceRef = pytest.importorskip("astrbot.core.resource_settings").ResourceRef
+
+    async def handler(event):
+        return "executed"
+
+    tool = FunctionTool(
+        name="resource_tool",
+        description="resource permission",
+        parameters={"type": "object", "properties": {}},
+        handler=handler,
+    )
+    ref = ResourceRef("tool", "plugin", "astrna_test", tool.name)
+    tool.resource_ref = ref
+
+    async def get_async(scope, scope_id, key, default=None):
+        values = {
+            ("global_resource_settings", "legacy", "tool_permissions"): {
+                "_default": {tool.name: legacy_permission}
+            },
+            ("global_resource_settings", "global", ref.key): {
+                "permission": resource_permission
+            },
+        }
+        return values.get((scope, scope_id, key), default)
+
+    monkeypatch.setattr(sp, "get_async", get_async)
+    manager = FunctionToolManager()
+    manager.func_list.append(tool)
+    binding, context, executor, _hooks, _manager = build_binding(
+        [tool], manager=manager
+    )
+    binding.tool_set = manager.get_full_tool_set()
+    context.context = SimpleNamespace(
+        event=SimpleNamespace(role="member", get_extra=lambda _key: None)
+    )
+    executor.outputs = {tool.name: [text_result("executed")]}
+
+    payload = result_payload(
+        call_bound(binding, context, make_batch((tool.name, {})))
+    )
+
+    assert payload["results"][0]["ok"] is expected_ok
 
 
 def test_real_astrbot_manager_executor_runner_and_permission_contract():

@@ -37,7 +37,11 @@ from .forward_nodes import (
     FORWARD_NODE_HARD_LIMIT_DEFAULT,
     FORWARD_NODE_MAX_LENGTH_DEFAULT,
 )
-from ..utils.host_tools import iter_host_builtin_tools
+from ..utils.host_tools import (
+    iter_host_builtin_tools,
+    read_tool_setting,
+    tool_resource_key,
+)
 from .parallel_tool_use import ambiguous_tool_names, blocked_tool_reason
 from .provider_session_headers import ProviderSessionHeadersModule
 
@@ -584,21 +588,47 @@ def _match_plugin_source(
     return matches[0][1]
 
 
-def _tool_permission_snapshot() -> dict[str, str]:
+def _tool_permission_snapshot(tools=()) -> dict[str, str]:
     try:
-        from astrbot.core import sp  # type: ignore
-
-        raw = sp.get("tool_permissions", {}, scope="global", scope_id="global")
-        defaults = raw.get("_default", {}) if isinstance(raw, dict) else {}
-        if isinstance(defaults, dict):
-            return {
-                str(name): value
-                for name, value in defaults.items()
-                if value in {"member", "admin"}
-            }
+        raw = read_tool_setting(
+            "tool_permissions",
+            None,
+            scope="global_resource_settings",
+            scope_id="legacy",
+        )
+        if raw is None:
+            raw = read_tool_setting(
+                "tool_permissions",
+                {},
+                scope="global",
+                scope_id="global",
+            )
     except Exception:  # noqa: BLE001 - 旧版或极简环境回退默认值
-        pass
-    return {}
+        raw = {}
+    defaults = raw.get("_default", {}) if isinstance(raw, dict) else {}
+    configured = {
+        str(name): value
+        for name, value in defaults.items()
+        if value in {"member", "admin"}
+    } if isinstance(defaults, dict) else {}
+    for tool in tools:
+        try:
+            resource_key = tool_resource_key(tool)
+            if resource_key is None:
+                continue
+            settings = read_tool_setting(
+                resource_key,
+                None,
+                scope="global_resource_settings",
+                scope_id="global",
+            )
+            permission = settings.get("permission") if isinstance(settings, dict) else None
+            name = getattr(tool, "name", None)
+            if isinstance(name, str) and permission in {"member", "admin"}:
+                configured[name] = permission
+        except Exception:  # noqa: BLE001 - 单个坏工具不影响其它目录项
+            continue
+    return configured
 
 
 def _permission_for_tool(
@@ -672,9 +702,10 @@ def _build_tool_groups(
     builtin_ids = {id(tool) for tool in builtin_tools}
     # 运行时模板只供目录展示；会话真正组装后的冲突由执行入口核对。
     ambiguous_names = ambiguous_tool_names(manager) if manager is not None else set()
-    permission_snapshot = _tool_permission_snapshot()
+    catalog_tools = _catalog_tools(manager, builtin_tools) if manager is not None else []
+    permission_snapshot = _tool_permission_snapshot(catalog_tools)
 
-    for tool in _catalog_tools(manager, builtin_tools) if manager is not None else []:
+    for tool in catalog_tools:
         name = getattr(tool, "name", None)
         if not isinstance(name, str) or not name:
             continue

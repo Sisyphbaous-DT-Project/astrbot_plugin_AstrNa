@@ -40,7 +40,11 @@ except Exception:  # pragma: no cover - 极简测试环境无 AstrBot Runner
         pass
 
 from ..utils.host_compat import load_class
-from ..utils.host_tools import is_host_runtime_tool
+from ..utils.host_tools import (
+    is_host_runtime_tool,
+    read_tool_setting,
+    tool_resource_key,
+)
 from ..utils.patching import (
     is_wrapper_active,
     mark_wrapper_active,
@@ -900,6 +904,13 @@ async def _execute_one_tool(
                             attachments.append(content)
                         else:
                             unsupported_count += 1
+                    structured = getattr(response, "structuredContent", None)
+                    if (
+                        structured is not None
+                        and not any(part.strip() for part in text_parts)
+                        and not attachments
+                    ):
+                        text_parts.append(json.dumps(structured, ensure_ascii=False))
                     continue
                 if isinstance(response, str):
                     text_parts.append(response)
@@ -950,23 +961,49 @@ async def _execute_one_tool(
 async def _check_tool_permission_async(
     binding: _ExecutionBinding,
     tool_name: str,
+    tool: Any | None = None,
 ) -> str | None:
     """复核 AstrBot 工具权限，兼容同步与异步 checker，任何不确定都拒绝。
 
     AstrBot 4.27.2 的 ``_check_tool_permission`` 是同步函数，4.27.3 起改为
-    ``async def``。这里每次只调用一次 checker，再按返回值是否为 awaitable
-    决定是否原地等待，因此两个版本以及"同步函数返回 awaitable"的过渡实现
-    都走同一条语义：仅严格 ``None`` 表示允许，其余任意结果一律拒绝；
-    checker 抛出的普通异常（含 TimeoutError 与非法 awaitable）转为不泄露
-    内部细节的拒绝；``CancelledError`` 原样传播。调用与等待都发生在当前
-    任务内，不会留下未等待的 coroutine，也不做版本号分支。
+    ``async def``，4.30 增加资源级 ``resource_key``。这里每次只调用一次
+    checker，再按返回值是否为 awaitable 决定是否原地等待，因此各版本以及
+    "同步函数返回 awaitable"的过渡实现都走同一条语义：仅严格 ``None``
+    表示允许，其余任意结果一律拒绝；checker 抛出的普通异常（含
+    TimeoutError 与非法 awaitable）转为不泄露内部细节的拒绝；
+    ``CancelledError`` 原样传播。调用与等待都发生在当前任务内，不会留下
+    未等待的 coroutine，也不做版本号分支。
     """
     manager = binding.tool_manager
     checker = getattr(manager, "_check_tool_permission", None)
     if not callable(checker):
         return "错误：当前 AstrBot 无法复核工具权限，已拒绝执行。"
+    resource_key = tool_resource_key(tool) if tool is not None else None
     try:
-        permission_error = checker(tool_name, binding.run_context)
+        parameters = inspect.signature(checker).parameters.values()
+        accepts_resource_key = any(
+            parameter.kind is inspect.Parameter.VAR_POSITIONAL
+            or (
+                parameter.name == "resource_key"
+                and parameter.kind
+                in {
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                }
+            )
+            for parameter in parameters
+        )
+    except (TypeError, ValueError):
+        accepts_resource_key = False
+    try:
+        if accepts_resource_key:
+            permission_error = checker(
+                tool_name,
+                binding.run_context,
+                resource_key,
+            )
+        else:
+            permission_error = checker(tool_name, binding.run_context)
         if inspect.isawaitable(permission_error):
             permission_error = await permission_error
     except asyncio.CancelledError:
@@ -1003,7 +1040,7 @@ async def _validate_target(binding: _ExecutionBinding, tool_name: str) -> str | 
         return f"错误：工具名 `{tool_name}` 同时属于多个工具，无法安全确认执行对象。"
     is_builtin = _is_builtin_tool_instance(manager, tool, tool_name)
     if not is_builtin:
-        permission_error = await _check_tool_permission_async(binding, tool_name)
+        permission_error = await _check_tool_permission_async(binding, tool_name, tool)
         if permission_error is not None:
             return permission_error
     if binding.executor is None or not callable(getattr(binding.executor, "execute", None)):
@@ -1073,7 +1110,7 @@ async def _execute_tool_results(
     manager = binding.tool_manager
     name = str(getattr(tool, "name", "") or "")
     if not _is_builtin_tool_instance(manager, tool, name):
-        permission_error = await _check_tool_permission_async(binding, name)
+        permission_error = await _check_tool_permission_async(binding, name, tool)
         if permission_error is not None:
             raise _ToolPermissionChanged
 
@@ -1500,15 +1537,32 @@ def _handler_module_path(tool: Any) -> str:
 
 def _persisted_parallel_tool_active() -> bool | None:
     """读取 AstrBot 组件页保存的工具停用状态；不可用时交给同名旧实例继承。"""
+    tool = ParallelToolUseTool()
+    tool.handler_module_path = _handler_module_path(tool)
     try:
-        from astrbot.core import sp  # type: ignore
-
-        raw = sp.get(
+        resource_key = tool_resource_key(tool)
+        if resource_key is not None:
+            settings = read_tool_setting(
+                resource_key,
+                None,
+                scope="global_resource_settings",
+                scope_id="global",
+            )
+            if isinstance(settings, dict) and "enabled" in settings:
+                return bool(settings["enabled"])
+        raw = read_tool_setting(
             "inactivated_llm_tools",
-            [],
-            scope="global",
-            scope_id="global",
+            None,
+            scope="global_resource_settings",
+            scope_id="legacy",
         )
+        if raw is None:
+            raw = read_tool_setting(
+                "inactivated_llm_tools",
+                [],
+                scope="global",
+                scope_id="global",
+            )
     except Exception:  # noqa: BLE001
         return None
     if not isinstance(raw, list):

@@ -181,6 +181,32 @@ def test_registers_dashboard_apis_with_metadata_name_casing(webapi):
     asyncio.run(star.runtime.terminate())
 
 
+@pytest.mark.parametrize(
+    ("action", "payload"),
+    [
+        ("state", {}),
+        ("switch", {"key": "auto_cleanup_astrbot_cache", "value": True}),
+        ("setting", {"key": "birthday_info_display", "value": True}),
+    ],
+)
+def test_webapi_restores_tool_settings_snapshot(webapi, action, payload):
+    star, _, _ = webapi(FakeConfig(), payload)
+    package = type(star).__module__.rsplit(".", 1)[0]
+    tools = sys.modules[f"{package}.astrna.utils.host_tools"]
+
+    async def exercise():
+        marker = {"existing": "snapshot"}
+        token = tools._prefetched_tool_settings.set(marker)
+        try:
+            await getattr(star, f"_webapi_dashboard_{action}")()
+            assert tools._prefetched_tool_settings.get() is marker
+        finally:
+            tools._prefetched_tool_settings.reset(token)
+
+    asyncio.run(exercise())
+    asyncio.run(star.runtime.terminate())
+
+
 def test_state_api_returns_full_state(webapi):
     config = FakeConfig({"fix_deepseek_v4_400": True})
     star, _, _ = webapi(config, {})

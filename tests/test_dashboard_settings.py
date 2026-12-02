@@ -11,6 +11,7 @@ import pytest
 
 import astrna.modules.dashboard_catalog as dashboard_catalog_module
 import astrna.modules.dashboard_settings as dashboard_settings_module
+import astrna.utils.host_tools as host_tools
 from astrna.modules.dashboard_catalog import (
     DashboardSwitchRollbackError,
     build_state,
@@ -388,6 +389,68 @@ def test_tool_multi_catalog_groups_sources_permissions_and_blocked_items():
     assert tools["mystery"]["selectable"] is False
     assert tools["removed_tool"]["source_type"] == "stale"
     assert setting["state"]["value"] == config["parallel_tool_use_allowlist"]
+
+
+def test_prefetched_none_uses_default_and_reset(monkeypatch):
+    async def empty_rows(*_args):
+        return []
+
+    async def missing(*_args):
+        return None
+
+    sp = SimpleNamespace(
+        range_get_async=empty_rows,
+        get_async=missing,
+        global_get=missing,
+    )
+    monkeypatch.setitem(sys.modules, "astrbot.core", SimpleNamespace(sp=sp))
+
+    async def exercise():
+        marker = {"existing": "snapshot"}
+        marker_token = host_tools._prefetched_tool_settings.set(marker)
+        try:
+            token = await host_tools.prefetch_tool_settings()
+            assert host_tools.read_tool_setting(
+                "inactivated_llm_tools",
+                [],
+                scope="global",
+                scope_id="global",
+            ) == []
+            host_tools.reset_tool_settings(token)
+            assert host_tools._prefetched_tool_settings.get() is marker
+        finally:
+            host_tools._prefetched_tool_settings.reset(marker_token)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("resource", "legacy", "old", "expected"),
+    [
+        ({"enabled": False}, {"_default": {"plugin_search": "admin"}}, {"_default": {"plugin_search": "member"}}, "admin"),
+        ({"permission": "member"}, {"_default": {"plugin_search": "admin"}}, {"_default": {"plugin_search": "admin"}}, "member"),
+        ({"enabled": False}, {}, {"_default": {"plugin_search": "admin"}}, "member"),
+    ],
+)
+def test_tool_permission_uses_resource_then_legacy_fields(
+    monkeypatch, resource, legacy, old, expected
+):
+    tool = fake_catalog_tool("plugin_search", module_path="plugins.search")
+    tool.resource_ref = SimpleNamespace(key="plugin/search/tools/plugin_search")
+    values = {
+        ("global_resource_settings", "global", tool.resource_ref.key): resource,
+        ("global_resource_settings", "legacy", "tool_permissions"): legacy,
+        ("global", "global", "tool_permissions"): old,
+    }
+    sp = SimpleNamespace(
+        get=lambda key, default=None, scope=None, scope_id=None: values.get(
+            (scope, scope_id, key), default
+        )
+    )
+    monkeypatch.setitem(sys.modules, "astrbot.core", SimpleNamespace(sp=sp))
+    star = fake_star("plugins.search", "astrbot_plugin_search")
+    entry = _tool_entry(_tool_groups([tool], [star]), tool.name)
+    assert entry["permission"] == expected
 
 
 def test_beta2_runtime_tool_catalog_covers_all_assembly_families():
