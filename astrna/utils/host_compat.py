@@ -131,6 +131,11 @@ def is_legacy_cron_event(event: Any) -> bool:
     return event_platform_name(event).lower() == "cron"
 
 
+def is_astrhe_silent_event(event: Any) -> bool:
+    """是否为 AstrHe 夜间复盘构造的静默内部事件（平台名 astrhe）。"""
+    return event_platform_name(event).lower() == "astrhe"
+
+
 def wakeup_source_of(event: Any) -> str | None:
     """统一的新旧来源判定：新版读 source，旧版把 platform=cron 视为 cron。"""
     source = event_wakeup_source(event)
@@ -303,7 +308,8 @@ def is_internal_result_context(
 
     1. 显式 ``send_to_user=False``；
     2. 子代理/委派上下文（最终结果可能回传父 Agent，即使继承了投递策略）；
-    3. 回合执行作用域登记的内部结果标记。
+    3. AstrHe 夜间复盘静默事件（平台名 ``astrhe``）；
+    4. 回合执行作用域登记的内部结果标记。
 
     定时任务与插件主动唤醒只有在调用方明确登记时才按内部结果处理，不能一概
     而论。AstrBot 4.30.0-beta.1 起 cron/后台唤醒由宿主关闭自动回复，只保留显式
@@ -312,5 +318,7 @@ def is_internal_result_context(
     if resolve_send_to_user(context, event, default=None) is False:
         return True
     if is_delegated_context(context):
+        return True
+    if is_astrhe_silent_event(event):
         return True
     return safe_event_extra(event, INTERNAL_RESULT_EXTRA) is True

@@ -69,8 +69,8 @@ class LongReplyContextModule:
             return True
 
         set_result_installed = self._install_set_result_patch()
-        save_installed = self._install_save_history_patch()
         agent_history_installed = self._install_agent_history_patch()
+        save_installed = False if agent_history_installed else self._install_save_history_patch()
         respond_installed = self._install_respond_patch()
         if (
             not set_result_installed

@@ -9,7 +9,7 @@ AstrNa 是一款面向 AstrBot 的优化插件。它不改 AstrBot Core 源码�
 > 💌 售后：`777879783`
 > 有问题请加，清漪也会蹦出来一起捣鼓。
 
-🎉 AstrNa 当前正式版：`1.8.0`
+🎉 AstrNa 当前正式版：`1.8.1`
 
 当前已测试兼容 AstrBot 版本：`4.30.0`
 
@@ -306,7 +306,7 @@ AstrBot 主流程已内置引用图片收集。在提供独立图片准备入口
 - skills_like 模式下，工具参数二次询问退回的普通最终回答同样会在首次发送前经过限制，发送内容与历史记录一致采用清洗结果。
 - 工具调用、报错回复、流式 chunk、图片、文件、语音、视频等非纯文本结果不会处理。
 - 开启后，非白名单会话会提前关闭本轮流式输出，避免长文先流式发出后才被拦截；Live Mode 会保留流式并跳过限制。
-- 内部结果不处理：`send_to_user=False`、官方子代理/委派执行及明确登记的内部调用不会被限字，也不会被提前关闭流式。旧版平台名为 `cron` 的定时/后台事件（含沿用该事件的 AstrHe 静默调用）继续跳过；AstrBot 4.30 的 `AgentWakeupEvent` 按真实投递策略判断，最新版官方定时/后台任务只通过 `send_message_to_user` 显式发送，不再自动回复最终文字；插件主动唤醒不一律跳过。AstrHe 新版适配需使用 `send_to_user=False` 或明确的内部调用标记。
+- 内部结果不处理：`send_to_user=False`、官方子代理/委派执行、平台名为 `astrhe` 的 AstrHe 夜间静默事件及明确登记的内部调用不会被限字，也不会被提前关闭流式。旧版平台名为 `cron` 的定时/后台事件（含沿用该事件的旧版 AstrHe 静默调用）继续跳过；AstrBot 4.30 的 `AgentWakeupEvent` 按真实投递策略判断，最新版官方定时/后台任务只通过 `send_message_to_user` 显式发送，不再自动回复最终文字；插件主动唤醒不一律跳过。
 - 清洗调用使用临时 session，不写入会话历史。
 - 触发清洗后会清除原始 reasoning，避免原始长思考或污染内容继续进入发送和保存链路。
 
@@ -548,7 +548,9 @@ python -m compileall -q astrna main.py
 git diff --check
 ```
 
-`1.8.0` 正式版在 `1.8.0-beta2` 的基础上，补齐了 AstrBot `4.30.0` 新版资源级工具配置/权限存储（`global_resource_settings` / `resource_key`）与 MCP `structuredContent` 的适配，并修复「群聊上下文优化」在清空或删除会话、整平台时未同步作废交接与清理插件 KV 的问题。
+`1.8.1` 修复「输出字数限制」在 AstrBot `4.30.0` 下误伤新版 AstrHe 夜间复盘（`platform_name="astrhe"`）的问题，同时消除「优化超长回复上下文」在 `4.30.0` 启动时的 `_save_to_history` 误报警告，并收录群聊上下文优化跨热重载异步清理竞态修复。
+
+历史（`1.8.0`）在 `1.8.0-beta2` 的基础上，补齐了 AstrBot `4.30.0` 新版资源级工具配置/权限存储（`global_resource_settings` / `resource_key`）与 MCP `structuredContent` 的适配，并修复「群聊上下文优化」在清空或删除会话、整平台时未同步作废交接与清理插件 KV 的问题。
 
 历史（`1.8.0-beta2`）收录引用媒体归属增强，并适配 AstrBot `4.30.0-beta.2` 的运行时工具组装方式。当时全量回归：绑定 `4.30.0-beta.2` 为 `1253 passed, 48 skipped`，默认环境为 `1148 passed, 33 skipped`；旧版受影响定向回归 `4.30.0-beta.1` 为 `207 passed, 14 skipped`、`4.29.4` 为 `183 passed, 38 skipped`。
 

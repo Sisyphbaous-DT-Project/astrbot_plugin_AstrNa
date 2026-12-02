@@ -462,15 +462,18 @@ def test_wakeup_event_is_not_mistaken_for_legacy_cron():
 
 
 @pytest.mark.parametrize(
-    "event_extra",
+    ("platform_name", "event_extra"),
     [
-        {"astrna_send_to_user": False},
-        {"astrna_internal_result": True},
+        (None, {"astrna_send_to_user": False}),
+        (None, {"astrna_internal_result": True}),
+        ("astrhe", {}),
+        ("AstrHe", {}),
     ],
-    ids=["send_to_user_false", "internal_result"],
+    ids=["send_to_user_false", "internal_result", "astrhe_silent", "astrhe_silent_mixed_case"],
 )
 def test_internal_result_event_keeps_streaming_and_response(
     astrbot_runner_modules,
+    platform_name,
     event_extra,
 ):
     provider = DummyProvider("不会用到")
@@ -482,7 +485,7 @@ def test_internal_result_event_keeps_streaming_and_response(
         },
         providers={"clean": provider},
     )
-    event = DummyEvent()
+    event = DummyPlatformEvent(platform_name) if platform_name is not None else DummyEvent()
     event.extras.update(event_extra)
     response = long_response()
     runner = build_runner(response, event=event)

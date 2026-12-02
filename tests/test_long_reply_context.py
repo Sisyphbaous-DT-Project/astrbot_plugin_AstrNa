@@ -1371,14 +1371,18 @@ def test_agent_history_reinstall_restores_and_does_not_double_process(monkeypatc
 
     monkeypatch.setattr(history, "save_agent_history", fake_save_agent_history)
     monkeypatch.setattr(session, "save_agent_history", fake_save_agent_history)
-    first = LongReplyContextModule(logger=DummyLogger())
+    first_logger = DummyLogger()
+    first = LongReplyContextModule(logger=first_logger)
     assert first.install()
+    assert first_logger.warnings == []
     first.terminate()
     assert history.save_agent_history is fake_save_agent_history
     assert session.save_agent_history is fake_save_agent_history
 
-    second = LongReplyContextModule(logger=DummyLogger())
+    second_logger = DummyLogger()
+    second = LongReplyContextModule(logger=second_logger)
     assert second.install()
+    assert second_logger.warnings == []
     cid = "cid-1"
     umo = "aiocqhttp:GroupMessage:g1"
     second._pending["key-a"] = {

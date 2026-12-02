@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.8.1
+
+- 修复「输出字数限制」在 AstrBot `4.30.0` 下误伤新版 AstrHe 夜间复盘的问题：AstrHe `0.5.1` 夜间静默事件（`SilentNightEvent`）已改为基于 `AstrMessageEvent` 构造并使用平台名 `astrhe`，本次在 `host_compat` 内部结果判定中识别平台名为 `astrhe` 的静默事件，避免复盘报告被当成普通聊天超长输出清洗成短句，同时让共用该判定的 `send_message_to_user` 优化与追问身份模块一并安全跳过。
+- 修复「优化超长回复上下文」在 AstrBot `4.30.0` 启动或重载时的误报警告：调整安装顺序为优先挂载新版 `save_agent_history` 入口，仅未找到新版入口时才回退检查旧版 `_save_to_history`，消除启动时多打印的一条 `未找到 _save_to_history` 警告。
+- 收录此前已合入 `main` 的热重载清理修复：`GroupChatContextOptimizerModule` 按事件循环跨实例共用持久化协调状态与锁，消除热重载期间的异步清理竞态，并同步修正 `README.md` 相关说明。
+
 ## 1.8.0
 
 - 正式适配 AstrBot `4.30.0`：
