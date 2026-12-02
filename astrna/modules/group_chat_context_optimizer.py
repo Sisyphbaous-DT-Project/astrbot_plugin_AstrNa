@@ -7,7 +7,7 @@ import time
 import uuid
 import weakref
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..utils.event_stop import (
@@ -74,6 +74,18 @@ class CurrentMessageIdentity:
     unified_msg_origin: str
 
 
+@dataclass
+class _PersistedStateCoordinator:
+    """同一事件循环内跨热重载实例共用的持久化协调状态。"""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    state: dict[str, Any] = field(
+        default_factory=lambda: build_empty_persisted_state(),
+    )
+    loaded: bool = False
+    read_failed: bool = False
+
+
 class GroupChatContextOptimizerModule:
     """用最近群聊兜底和小模型筛选降低主模型额外上下文噪声。"""
 
@@ -98,6 +110,10 @@ class GroupChatContextOptimizerModule:
     _session_deletion_generations: dict[str, int] = {}
     _platform_deletion_generations: dict[str, int] = {}
     _clean_session_writes: dict[str, int] = {}
+    _persisted_coordinators: weakref.WeakKeyDictionary[
+        asyncio.AbstractEventLoop,
+        _PersistedStateCoordinator,
+    ] = weakref.WeakKeyDictionary()
 
     def __init__(
         self,
@@ -118,10 +134,10 @@ class GroupChatContextOptimizerModule:
         self._missing_context_warned = False
         self._missing_method_warned = False
         self._empty_provider_logged = False
-        self._persisted_state_loaded = kv_store is None
-        self._persisted_state = build_empty_persisted_state()
-        self._persisted_state_lock = asyncio.Lock()
-        self._persisted_state_read_failed = False
+        self._local_persisted_state_loaded = kv_store is None
+        self._local_persisted_state = build_empty_persisted_state()
+        self._local_persisted_state_lock = asyncio.Lock()
+        self._local_persisted_state_read_failed = False
         self._native_platform_clears: set[str] = set()
         self._session_persistence_locks: weakref.WeakValueDictionary[
             str,
@@ -132,6 +148,72 @@ class GroupChatContextOptimizerModule:
             persisted_snapshot=self._read_initial_persisted_records,
             snapshot_limit=self.resolve_group_message_max_cnt,
         )
+
+    def _persistence_coordinator(self) -> _PersistedStateCoordinator | None:
+        if self.kv_store is None:
+            return None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        coordinators = type(self)._persisted_coordinators
+        coordinator = coordinators.get(loop)
+        if coordinator is None:
+            coordinator = _PersistedStateCoordinator()
+            coordinators[loop] = coordinator
+        return coordinator
+
+    @property
+    def _persisted_state_lock(self) -> asyncio.Lock:
+        coordinator = self._persistence_coordinator()
+        if coordinator is not None:
+            return coordinator.lock
+        return self._local_persisted_state_lock
+
+    @property
+    def _persisted_state(self) -> dict[str, Any]:
+        coordinator = self._persistence_coordinator()
+        if coordinator is not None:
+            return coordinator.state
+        return self._local_persisted_state
+
+    @_persisted_state.setter
+    def _persisted_state(self, value: dict[str, Any]) -> None:
+        coordinator = self._persistence_coordinator()
+        if coordinator is not None:
+            coordinator.state = value
+        else:
+            self._local_persisted_state = value
+
+    @property
+    def _persisted_state_loaded(self) -> bool:
+        coordinator = self._persistence_coordinator()
+        if coordinator is not None:
+            return coordinator.loaded
+        return self._local_persisted_state_loaded
+
+    @_persisted_state_loaded.setter
+    def _persisted_state_loaded(self, value: bool) -> None:
+        coordinator = self._persistence_coordinator()
+        if coordinator is not None:
+            coordinator.loaded = value
+        else:
+            self._local_persisted_state_loaded = value
+
+    @property
+    def _persisted_state_read_failed(self) -> bool:
+        coordinator = self._persistence_coordinator()
+        if coordinator is not None:
+            return coordinator.read_failed
+        return self._local_persisted_state_read_failed
+
+    @_persisted_state_read_failed.setter
+    def _persisted_state_read_failed(self, value: bool) -> None:
+        coordinator = self._persistence_coordinator()
+        if coordinator is not None:
+            coordinator.read_failed = value
+        else:
+            self._local_persisted_state_read_failed = value
 
     def _read_initial_persisted_records(
         self, group_context: Any, event: Any, umo: str,
@@ -923,7 +1005,10 @@ class GroupChatContextOptimizerModule:
             if type(self)._pending_platform_deletions.get(platform_id) != token:
                 return
             state = await self._ensure_persisted_state_loaded_locked()
-            if self._persisted_state_read_failed:
+            if (
+                self._persisted_state_read_failed
+                or type(self)._pending_platform_deletions.get(platform_id) != token
+            ):
                 return
             sessions = dict(get_config_value(state, "sessions", {}))
             for umo in tuple(sessions):
@@ -1244,6 +1329,20 @@ class GroupChatContextOptimizerModule:
                 if pending is not None and pending < generation:
                     cls._pending_session_deletions.pop(umo, None)
 
+    def _session_deletion_still_valid(
+        self,
+        umo: str,
+        deletion_token: int | None,
+    ) -> bool:
+        if deletion_token is None:
+            return True
+        cls = type(self)
+        if cls._clean_session_writes.get(umo, 0) > deletion_token:
+            if cls._pending_session_deletions.get(umo) == deletion_token:
+                cls._pending_session_deletions.pop(umo, None)
+            return False
+        return cls._pending_session_deletions.get(umo) == deletion_token
+
     async def remove_persisted_session(
         self,
         umo: str,
@@ -1251,16 +1350,13 @@ class GroupChatContextOptimizerModule:
         deletion_token: int | None = None,
     ) -> None:
         async with self._persisted_state_lock:
-            if deletion_token is not None:
-                cls = type(self)
-                if cls._clean_session_writes.get(umo, 0) > deletion_token:
-                    if cls._pending_session_deletions.get(umo) == deletion_token:
-                        cls._pending_session_deletions.pop(umo, None)
-                    return
-                if cls._pending_session_deletions.get(umo) != deletion_token:
-                    return
+            if not self._session_deletion_still_valid(umo, deletion_token):
+                return
             state = await self._ensure_persisted_state_loaded_locked()
-            if self._persisted_state_read_failed:
+            if (
+                self._persisted_state_read_failed
+                or not self._session_deletion_still_valid(umo, deletion_token)
+            ):
                 return
             sessions = dict(get_config_value(state, "sessions", {}))
             sessions.pop(umo, None)
