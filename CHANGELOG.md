@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.8.3
+
+- 全面重写原生配置页（`_conf_schema.json`）与 AstrNa 控制台（`dashboard_catalog.py`、`dashboard_settings.py`、`fallback-catalog.js`）的全部功能及子配置说明，去除内部实现术语和冗长边界细节，改为通俗易懂的大白话作用说明与关键注意事项。
+- 保持全部配置键名、默认值、显隐条件及运行逻辑不变，普通更新后热重载 AstrNa 即可。
+
 ## 1.8.2
 
 - 为「优化图片历史上下文」新增「后台并发图片转述」折叠子配置（`image_history_caption_enabled` 与 `image_history_caption_provider_id`，默认关闭）：

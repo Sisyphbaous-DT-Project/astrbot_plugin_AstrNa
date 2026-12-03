@@ -14,7 +14,7 @@ def test_metadata_has_required_fields():
     assert metadata["display_name"] == "AstrNa"
     assert "short_desc" not in metadata
     assert metadata["desc"] == "AstrNa是一款AstrBot优化插件"
-    assert metadata["version"] == "1.8.2"
+    assert metadata["version"] == "1.8.3"
     assert metadata["author"] == "C₂₂H₂₅NO₆"
     assert (
         metadata["repo"]
@@ -140,9 +140,8 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
         == "优化图片历史上下文"
     )
     assert schema["optimize_image_history_context"]["default"] is False
-    assert "data:image" in schema["optimize_image_history_context"]["hint"]
-    assert "本轮用户新发图片" in schema["optimize_image_history_context"]["hint"]
-    assert "默认关闭" in schema["optimize_image_history_context"]["hint"]
+    assert "旧图" in schema["optimize_image_history_context"]["hint"]
+    assert "新发" in schema["optimize_image_history_context"]["hint"]
     assert schema["image_history_caption_enabled"] == {
         "type": "bool",
         "description": "后台并发图片转述",
@@ -165,44 +164,19 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
         == "优化工具调用历史上下文"
     )
     assert schema["optimize_tool_history_context"]["default"] is False
-    assert "tool_calls" in schema["optimize_tool_history_context"]["hint"]
-    assert "tool_call_id" in schema["optimize_tool_history_context"]["hint"]
-    assert "当前轮正在执行的工具调用" in schema["optimize_tool_history_context"]["hint"]
-    assert "工具定义 schema" in schema["optimize_tool_history_context"]["hint"]
-    assert "默认关闭" in schema["optimize_tool_history_context"]["hint"]
+    assert "占位符" in schema["optimize_tool_history_context"]["hint"]
     assert schema["optimize_quoted_image_input"]["type"] == "bool"
     assert (
         schema["optimize_quoted_image_input"]["description"]
         == "优化引用图片视觉输入"
     )
     assert schema["optimize_quoted_image_input"]["default"] is False
-    assert "Reply" in schema["optimize_quoted_image_input"]["hint"]
-    assert "req.image_urls" in schema["optimize_quoted_image_input"]["hint"]
-    assert "bot.call_action" in schema["optimize_quoted_image_input"]["hint"]
-    assert "Reply.chain" in schema["optimize_quoted_image_input"]["hint"]
-    assert "get_msg" in schema["optimize_quoted_image_input"]["hint"]
-    assert "get_image" in schema["optimize_quoted_image_input"]["hint"]
-    assert "不展开群友合并转发内部图片" in schema["optimize_quoted_image_input"]["hint"]
-    assert "默认关闭" in schema["optimize_quoted_image_input"]["hint"]
+    assert "引用图" in schema["optimize_quoted_image_input"]["hint"]
+    assert "合并转发" in schema["optimize_quoted_image_input"]["hint"]
     assert schema["optimize_group_chat_context"]["type"] == "bool"
     assert schema["optimize_group_chat_context"]["description"] == "群聊上下文优化"
     assert schema["optimize_group_chat_context"]["default"] is False
-    assert "回复建议" in schema["optimize_group_chat_context"]["hint"]
-    assert "group_message_max_cnt" in schema["optimize_group_chat_context"]["hint"]
-    assert "max_context_length" in schema["optimize_group_chat_context"]["hint"]
-    assert "dequeue_context_length" in schema["optimize_group_chat_context"]["hint"]
-    assert "max_turns" in schema["optimize_group_chat_context"]["hint"]
-    assert "trim_turns" in schema["optimize_group_chat_context"]["hint"]
-    assert "插件 KV" in schema["optimize_group_chat_context"]["hint"]
-    assert "重启后仍可用于小模型筛选" in schema["optimize_group_chat_context"]["hint"]
-    assert "request_llm" in schema["optimize_group_chat_context"]["hint"]
-    assert "持久保存最近群聊文本" in schema["optimize_group_chat_context"]["hint"]
-    assert "当前触发者昵称" in schema["optimize_group_chat_context"]["hint"]
-    assert "话题源头" in schema["optimize_group_chat_context"]["hint"]
-    assert "不会把截断前完整 conversation history 全量交给压缩模型" in schema[
-        "optimize_group_chat_context"
-    ]["hint"]
-    assert "不会回灌完整初始窗口" in schema["optimize_group_chat_context"]["hint"]
+    assert "群聊上下文感知" in schema["optimize_group_chat_context"]["hint"]
     assert schema["group_chat_context_compress_provider_id"]["type"] == "string"
     assert (
         schema["group_chat_context_compress_provider_id"]["description"]
@@ -214,12 +188,7 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["group_chat_context_compress_provider_id"]["condition"] == {
         "optimize_group_chat_context": True,
     }
-    assert "deepseek-v4-flash" in schema["group_chat_context_compress_provider_id"]["hint"]
-    assert "全部沿用 AstrBot 当前" in schema["group_chat_context_compress_provider_id"]["hint"]
-    assert "主会话最近历史" in schema["group_chat_context_compress_provider_id"]["hint"]
-    assert "预裁剪" in schema["group_chat_context_compress_provider_id"]["hint"]
-    assert "提示词缓存" in schema["group_chat_context_compress_provider_id"]["hint"]
-    assert "成本低" in schema["group_chat_context_compress_provider_id"]["hint"]
+    assert "20 条" in schema["group_chat_context_compress_provider_id"]["hint"]
     assert schema["optimize_image_caption"]["type"] == "bool"
     assert schema["optimize_image_caption"]["description"] == "更好的图像转述"
     assert schema["optimize_image_caption"]["default"] is False
@@ -232,9 +201,7 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["output_length_limit_enabled"]["type"] == "bool"
     assert schema["output_length_limit_enabled"]["description"] == "输出字数限制"
     assert schema["output_length_limit_enabled"]["default"] is False
-    assert "正常发送链" in schema["output_length_limit_enabled"]["hint"]
-    assert "关闭本轮流式输出" in schema["output_length_limit_enabled"]["hint"]
-    assert "Live Mode" in schema["output_length_limit_enabled"]["hint"]
+    assert "流式输出" in schema["output_length_limit_enabled"]["hint"]
     assert schema["output_length_limit_whitelist_umos"]["type"] == "list"
     assert (
         schema["output_length_limit_whitelist_umos"]["description"]
@@ -249,7 +216,6 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
         "output_length_limit_enabled": True,
     }
     assert "/sid" in schema["output_length_limit_whitelist_umos"]["hint"]
-    assert "添加多个" in schema["output_length_limit_whitelist_umos"]["hint"]
     assert schema["output_length_limit_max_chars"]["type"] == "int"
     assert schema["output_length_limit_max_chars"]["description"] == "最多输出字数"
     assert schema["output_length_limit_max_chars"]["default"] == 50
@@ -257,7 +223,7 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["output_length_limit_max_chars"]["condition"] == {
         "output_length_limit_enabled": True,
     }
-    assert "不会二次限制" in schema["output_length_limit_max_chars"]["hint"]
+    assert "截断" in schema["output_length_limit_max_chars"]["hint"]
     assert schema["output_length_limit_provider_id"]["type"] == "string"
     assert schema["output_length_limit_provider_id"]["description"] == "输出清洗模型"
     assert schema["output_length_limit_provider_id"]["default"] == ""
@@ -266,8 +232,7 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["output_length_limit_provider_id"]["condition"] == {
         "output_length_limit_enabled": True,
     }
-    assert "流口水" in schema["output_length_limit_provider_id"]["hint"]
-    assert "临时 session" in schema["output_length_limit_provider_id"]["hint"]
+    assert "硬截断" in schema["output_length_limit_provider_id"]["hint"]
     assert schema["output_length_limit_persona_id"]["type"] == "string"
     assert schema["output_length_limit_persona_id"]["description"] == "输出清洗参考人格"
     assert schema["output_length_limit_persona_id"]["default"] == ""
@@ -276,12 +241,9 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["output_length_limit_persona_id"]["condition"] == {
         "output_length_limit_enabled": True,
     }
-    assert "本轮实际 system prompt" in schema["output_length_limit_persona_id"]["hint"]
     assert schema["hide_tool_call_preamble"]["type"] == "bool"
     assert schema["hide_tool_call_preamble"]["description"] == "隐藏工具调用前的过场白"
     assert schema["hide_tool_call_preamble"]["default"] is False
-    assert "默认关闭" in schema["hide_tool_call_preamble"]["hint"]
-    assert "仍留在模型上下文里" in schema["hide_tool_call_preamble"]["hint"]
     assert "流式" in schema["hide_tool_call_preamble"]["hint"]
     assert schema["hide_tool_call_preamble_all_groups"]["type"] == "bool"
     assert schema["hide_tool_call_preamble_all_groups"]["description"] == "隐藏所有群聊"
@@ -315,8 +277,8 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["provide_group_identity_tools"]["default"] is False
     assert schema["parallel_tool_use_enabled"]["type"] == "bool"
     assert schema["parallel_tool_use_enabled"]["default"] is False
-    assert "AstrNa Dashboard" in schema["parallel_tool_use_enabled"]["hint"]
-    assert "管理员权限" in schema["parallel_tool_use_enabled"]["hint"]
+    assert "AstrNa 控制台" in schema["parallel_tool_use_enabled"]["hint"]
+    assert "权限" in schema["parallel_tool_use_enabled"]["hint"]
     assert schema["parallel_tool_use_allowlist"]["type"] == "list"
     assert schema["parallel_tool_use_allowlist"]["default"] == []
     assert schema["parallel_tool_use_allowlist"]["invisible"] is True
@@ -377,10 +339,7 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
         == "解锁群聊并发回复（实验性）"
     )
     assert "⚠️" in schema["unlock_group_sender_concurrency"]["hint"]
-    assert "防抖" in schema["unlock_group_sender_concurrency"]["hint"]
-    assert "后台并发" in schema["unlock_group_sender_concurrency"]["hint"]
-    assert "按整轮串行" in schema["unlock_group_sender_concurrency"]["hint"]
-    assert "关闭本轮流式输出" in schema["unlock_group_sender_concurrency"]["hint"]
+    assert "流式输出" in schema["unlock_group_sender_concurrency"]["hint"]
     assert schema["unlock_group_sender_concurrency"]["default"] is False
     assert schema["auto_cleanup_astrbot_cache"]["type"] == "bool"
     assert (
@@ -388,18 +347,15 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
         == "自动清理 AstrBot 缓存"
     )
     assert schema["auto_cleanup_astrbot_cache"]["default"] is False
-    assert "cache" in schema["auto_cleanup_astrbot_cache"]["hint"]
-    assert "不清理日志" in schema["auto_cleanup_astrbot_cache"]["hint"]
-    assert "Python 进程内存" in schema["auto_cleanup_astrbot_cache"]["hint"]
+    assert "临时缓存" in schema["auto_cleanup_astrbot_cache"]["hint"]
+    assert "日志" in schema["auto_cleanup_astrbot_cache"]["hint"]
     assert schema["custom_builtin_commands_enabled"]["type"] == "bool"
     assert (
         schema["custom_builtin_commands_enabled"]["description"]
         == "自定义开启 AstrBot 内置指令"
     )
     assert schema["custom_builtin_commands_enabled"]["default"] is False
-    assert "禁用自带指令" in schema["custom_builtin_commands_enabled"]["hint"]
-    assert "管理员权限" in schema["custom_builtin_commands_enabled"]["hint"]
-    assert "builtin_commands_extension" in schema["custom_builtin_commands_enabled"]["hint"]
+    assert "权限" in schema["custom_builtin_commands_enabled"]["hint"]
     assert schema["custom_builtin_commands_allowlist"]["type"] == "list"
     assert schema["custom_builtin_commands_allowlist"]["description"] == "允许使用的内置指令"
     assert schema["custom_builtin_commands_allowlist"]["items"] == {"type": "string"}
@@ -422,15 +378,14 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["custom_builtin_commands_allowlist"]["condition"] == {
         "custom_builtin_commands_enabled": True,
     }
-    assert "canonical" in schema["custom_builtin_commands_allowlist"]["hint"]
-    assert "重命名" in schema["custom_builtin_commands_allowlist"]["hint"]
+    assert "改过名" in schema["custom_builtin_commands_allowlist"]["hint"]
     assert schema["issue_assistant_enabled"]["type"] == "bool"
     assert (
         schema["issue_assistant_enabled"]["description"]
         == "自动报错分析与 Issue 助手（实验性）"
     )
     assert schema["issue_assistant_enabled"]["default"] is False
-    assert "DEBUG" in schema["issue_assistant_enabled"]["hint"]
+    assert "脱敏" in schema["issue_assistant_enabled"]["hint"]
     assert schema["issue_assistant_devkit_enabled"]["type"] == "bool"
     assert (
         schema["issue_assistant_devkit_enabled"]["description"]
@@ -441,12 +396,8 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["issue_assistant_devkit_enabled"]["condition"] == {
         "issue_assistant_enabled": True,
     }
-    assert "弥亚开发工具箱至少 2.6.0" in schema["issue_assistant_devkit_enabled"]["hint"]
-    assert "AstrBot 管理员" in schema["issue_assistant_devkit_enabled"]["hint"]
-    assert "allowed_ids" in schema["issue_assistant_devkit_enabled"]["hint"]
-    assert "分群配置" in schema["issue_assistant_devkit_enabled"]["hint"]
-    assert "safe_read" in schema["issue_assistant_devkit_enabled"]["hint"]
-    assert "safe_edit" in schema["issue_assistant_devkit_enabled"]["hint"]
+    assert "弥亚开发工具箱" in schema["issue_assistant_devkit_enabled"]["hint"]
+    assert "2.6.0" in schema["issue_assistant_devkit_enabled"]["hint"]
     assert "github.com" not in schema["issue_assistant_devkit_enabled"]["hint"].lower()
     assert schema["issue_assistant_target_umo"]["type"] == "string"
     assert (
@@ -458,18 +409,18 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert schema["issue_assistant_target_umo"]["condition"] == {
         "issue_assistant_enabled": True,
     }
-    assert "aiocqhttp:FriendMessage" in schema["issue_assistant_target_umo"]["hint"]
     assert "/sid" in schema["issue_assistant_target_umo"]["hint"]
-    assert "优先填写维护者私聊" in schema["issue_assistant_target_umo"]["hint"]
-    assert "源码辅助分析流程" in schema["issue_assistant_target_umo"]["hint"]
-    assert "普通群聊里不会突然发送报错提醒" in schema["issue_assistant_target_umo"]["hint"]
+    assert "维护者私聊" in schema["issue_assistant_target_umo"]["hint"]
     assert schema["issue_assistant_github_token"]["type"] == "string"
     assert schema["issue_assistant_github_token"]["default"] == ""
     assert schema["issue_assistant_github_token"]["collapsed"] is True
     assert schema["issue_assistant_github_token"]["condition"] == {
         "issue_assistant_enabled": True,
     }
-    assert "Issues: Read and write" in schema["issue_assistant_github_token"]["hint"]
+    assert "Fine-grained Token" in schema["issue_assistant_github_token"]["hint"]
+    for item in schema.values():
+        assert item["description"].strip()
+        assert item["hint"].strip()
 
 
 def test_changelog_contains_release_notes():
@@ -548,6 +499,7 @@ def test_changelog_contains_release_notes():
     assert "## 1.8.0" in changelog
     assert "## 1.8.1" in changelog
     assert "## 1.8.2" in changelog
+    assert "## 1.8.3" in changelog
     assert "## 1.2.5" in changelog
     assert "## 1.2.4" in changelog
 

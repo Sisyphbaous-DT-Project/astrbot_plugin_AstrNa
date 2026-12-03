@@ -2,19 +2,19 @@
   "fix_deepseek_v4_400": {
     "type": "bool",
     "description": "修复 DeepSeek v4 400 报错",
-    "hint": "开启后，AstrNa 会同时处理两类 DeepSeek v4 400 报错：一是清理会触发接口 400 的异常 assistant 历史，包括空 assistant、只有 reasoning_content 的 assistant、以及只有 think 内容块的 assistant；二是兼容修复代理模型名下 DeepSeek v4 thinking mode 未回传 reasoning_content 导致的 400，适用于 deepseek-v4、deepseek-v4-pro、deepseek-v4-flash 及带代理前缀的同名模型。deepseek-chat、deepseek-reasoner 等旧版模型不会被误处理。默认关闭。",
+    "hint": "解决使用 DeepSeek V4（含中转或代理模型名）时常见的 400 报错，让对话顺畅进行。不影响旧版 DeepSeek 及其他模型。",
     "default": false
   },
   "optimize_identity_metadata": {
     "type": "bool",
     "description": "优化身份元数据",
-    "hint": "开启后，AstrNa 会把 AstrBot 自带的身份信息整理成固定格式的 JSON 快照，随每条消息一起存进会话历史；新消息和回答途中收到的追问都会按各自会话的设置记录发送者身份，旧历史不会回头重写，群主和管理员名单按群缓存 24 小时。需要先开启 AstrBot 自带的“用户识别/身份识别”开关，否则不会生效。默认关闭。",
+    "hint": "把发消息人的身份信息整理得清清楚楚并随对话保存，让 Bot 聊久了也不会认错人。需先开启 AstrBot 自带的“用户识别”才会生效。",
     "default": false
   },
   "account_nickname_display": {
     "type": "bool",
     "description": "追加真实昵称",
-    "hint": "开启后，AstrNa 会在支持的平台上额外注入账号真实昵称；取不到真实昵称、清洗后为空、或与群昵称相同时会自动跳过。只有打开 AstrBot 自带的“用户识别/身份识别”按钮后，这个功能才会启用，不然开了也没用。默认关闭。",
+    "hint": "在群名片之外额外附带对方的账号真实昵称，方便 Bot 认出常改群名片的群友。查不到或和群名片一样时会自动跳过，需先开启 AstrBot 自带的“用户识别”。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -24,7 +24,7 @@
   "account_nickname_only": {
     "type": "bool",
     "description": "仅使用真实昵称",
-    "hint": "开启后，AstrNa 会优先把身份元数据里的 nickname 替换为账号真实昵称，不再同时提供群昵称；取不到真实昵称时回退到原群昵称。只有打开 AstrBot 自带的“用户识别/身份识别”按钮后，这个功能才会启用，不然开了也没用。默认关闭。",
+    "hint": "直接用账号真实昵称代替群名片显示，避免群名片花里胡哨影响识别；取不到时会自动退回群名片。需先开启 AstrBot 自带的“用户识别”。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -35,7 +35,7 @@
   "group_member_identity_display": {
     "type": "bool",
     "description": "补充群成员身份",
-    "hint": "开启后，AstrNa 会在 AstrBot 自带身份识别已生效时，通过 NapCat/aiocqhttp 补充当前发言人在群里的身份、群等级和专属头衔，并注入当前群群主和全部管理员的昵称与 QQ 号（名单按群缓存 24 小时）；只支持群聊和可查询成员信息的平台，查不到会自动跳过。结果随身份快照一起保存进主会话历史。默认关闭。",
+    "hint": "让 Bot 知道发言人的群身份、群等级、专属头衔，以及谁是群主和管理员。仅支持可查群成员的平台（如 NapCat/QQ），查不到会自动跳过。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -45,7 +45,7 @@
   "birthday_info_display": {
     "type": "bool",
     "description": "注入生日信息",
-    "hint": "开启后，AstrNa 会在 AstrBot 自带身份识别已生效时，通过 NapCat/aiocqhttp 的 get_stranger_info 尝试读取当前发言人或私聊对象的 QQ 生日月日，并写入随消息保存的身份快照；只注入月日，不注入年份。查不到、字段为空或为 0 时会自动跳过。默认关闭。",
+    "hint": "把发言人的 QQ 生日（只含月和日，不含年份）悄悄告诉 Bot，方便它记得给群友送祝福。查不到或未公开时会自动跳过。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -55,13 +55,13 @@
   "optimize_forward_nodes": {
     "type": "bool",
     "description": "优化合并转发",
-    "hint": "开启后，AstrNa 会在 AstrBot 自带合并转发已经触发时，把过长的单个转发节点拆成多个较短节点；如果 AstrBot、OutputPro 或其他输出插件生成的标准 Node/Nodes 合并转发在 QQ/NapCat 发送阶段失败，AstrNa 会自动拆成更小的合并转发包重试，最后再兜底为普通分段发送，尽量完整送达长文本。这是为了降低 QQ 单条消息文字上限、QQ/NapCat 单个合并转发节点或合并转发总包隐藏限制导致的发送失败概率。AstrBot 原本不触发合并转发时，开了也不会强制把普通消息变成合并转发。默认关闭。",
+    "hint": "Bot 发超长回复走合并转发时，自动把过长的单条内容拆短；发送失败还会逐步拆小重试，尽量把话完整送到。平时没触发合并转发时不会干预。",
     "default": false
   },
   "forward_node_max_length": {
     "type": "int",
     "description": "单个转发节点目标长度",
-    "hint": "合并转发内单个节点期望容纳的文本长度，达到该长度后会优先寻找句号、换行等自然断点，避免一句话被切得太碎。默认 1000。",
+    "hint": "每条转发消息的理想字数，到了这里会尽量找句号或换行断开，不把好好的句子拦腰截断。默认 1000。",
     "default": 1000,
     "collapsed": true,
     "condition": {
@@ -71,7 +71,7 @@
   "forward_node_hard_limit": {
     "type": "int",
     "description": "单个转发节点硬上限",
-    "hint": "合并转发内单个节点的最大文本长度。超过后一定会强制切开，用来避开 QQ/NapCat 对单条转发节点的隐藏限制。默认 1200。",
+    "hint": "每条转发消息的最多字数，超过就会强制切开，用来避开 QQ 单条消息太长发不出去的限制。默认 1200。",
     "default": 1200,
     "collapsed": true,
     "condition": {
@@ -81,25 +81,25 @@
   "optimize_long_reply_context": {
     "type": "bool",
     "description": "优化超长回复上下文",
-    "hint": "开启后，AstrNa 会在 Bot 的 LLM 回复被合并转发或分段插件改写前后，尽量保留本轮回复的完整纯文本，让后续对话仍能看到 Bot 自己刚刚写过的长内容；只处理 Bot 自己的 LLM 回复，不展开群友发送的合并转发消息。默认关闭。",
+    "hint": "Bot 的长回复被改成合并转发或分段发送后，帮它把完整原文记在脑子里，后面接着聊不会“失忆”。只记 Bot 自己的长回复，不展开群友发的合并转发。",
     "default": false
   },
   "optimize_dynamic_system_prompt": {
     "type": "bool",
     "description": "AstrBot插件缓存优化",
-    "hint": "开启后，AstrNa 会观察其他插件对 system_prompt 的注入内容；如果同一注入位置连续 3 次注入的动态内容都不同，并且能安全识别为纯追加或前置追加，就会持久化接管该注入位置，把后续完整动态语义块迁移到 extra_user_content_parts，并标记为临时内容，尽量减少动态 system prompt 对 LLM prompt cache 命中的影响。当前采用保守的段落/换行边界识别：固定不变的提示词会继续保留在 system_prompt，拿不准时会整体迁移动态追加内容，避免只迁移零散变化字符；复杂重写、删除或替换只记录日志并跳过。未来会继续改进语义块识别能力。默认关闭。",
+    "hint": "把其他插件塞进系统提示词里的动态变化内容自动挪走，减少提示词缓存反复失效，帮支持缓存的模型省钱提速。拿不准的复杂改动会保守跳过。",
     "default": false
   },
   "optimize_image_history_context": {
     "type": "bool",
     "description": "优化图片历史上下文",
-    "hint": "开启后，AstrNa 会在每轮 LLM 请求前清理会话历史里的旧图片 base64，并在 AstrBot 保存历史前阻止新的 data:image/...;base64 图片块落库：旧图片会替换成“[历史图片：已省略原始图像，仅保留占位符]”，普通文本、图片说明和其他上下文保持不变。本轮用户新发图片、当前引用图片仍会照常进入视觉模型或图片转述流程；该功能只处理已进入 conversation history 的历史图片，避免旧图在普通后续对话里反复撑爆 token。默认关闭。",
+    "hint": "把聊天记录里看过的旧图换成简短占位文字，省去每轮重复读图的巨额 token。本轮新发和刚引用的图片仍会完整看清。",
     "default": false
   },
   "image_history_caption_enabled": {
     "type": "bool",
     "description": "后台并发图片转述",
-    "hint": "开启后，主模型这轮照样直接看原图，同时在后台让选定的视觉模型顺手把图转成文字。等这轮对话存进历史时，就会把原图省掉，只留这段文字说明——既不吃 token，后面聊下去也能记得刚才发了啥图。保存前最多等它 30 秒，要是模型没配好、不支持识图或者超时了，会自动退回原来的占位符，不耽误聊天。默认关闭。",
+    "hint": "主模型这轮照常看原图，同时在后台让视觉模型顺手把图写成文字存进历史——既省 token，聊到后面也能记得发过啥图。失败或超时会自动退回占位符。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -109,7 +109,7 @@
   "image_history_caption_provider_id": {
     "type": "string",
     "description": "图片历史转述模型",
-    "hint": "挑一个你在 AstrBot 里配好的视觉模型来负责图片转述。它会直接沿用当前会话里的“图片转述提示词”，开启了“更好的图像转述”也会一并生效；如果选的模型看不了图或报错了，就只记一条日志并退回占位符。",
+    "hint": "挑一个已配好的视觉模型在后台把图片转成文字，会自动沿用你当前的图片转述提示词。模型看不了图或出错时会退回占位符。",
     "_special": "select_provider",
     "default": "",
     "collapsed": true,
@@ -121,25 +121,25 @@
   "optimize_tool_history_context": {
     "type": "bool",
     "description": "优化工具调用历史上下文",
-    "hint": "开启后，AstrNa 会在每轮 LLM 请求前把已完成的历史工具结果替换为轻量占位符，并在 AstrBot 保存历史前阻止新的完整工具结果继续落库；当前轮正在执行的工具调用及其结果保持完整，模型仍可据此生成最终回答。会保留 assistant 的 tool_calls、tool_call_id、role=tool、并行调用结构和最终回答，只省略旧 tool.content，避免搜索、网页读取、RAG 等大结果在后续普通对话中反复增加输入 token。只有后续 assistant 给出可落库的非空文本或继续发起合法的新 tool_calls 时才会压缩；空回复、纯思考/图片/音频、临时内容、AstrBot /stop 中断提示、未闭合的 max_step 工具链以及旧版宿主合入工具结果且含 AstrNa 身份快照的追问都会保留原文。开启后无法直接追问已省略结果中的细节，必要时模型需重新调用工具；该功能不移除每轮固定发送的工具定义 schema，也不会阻止普通对话历史随轮数正常增长。默认关闭。",
+    "hint": "本轮调用工具的结果会完整保留，等 Bot 回答完后，再把旧的搜索、网页等大段结果缩成短占位符，大幅省 token。开启后不能直接追问旧结果里的细节，需要时 Bot 会重新查。",
     "default": false
   },
   "optimize_quoted_image_input": {
     "type": "bool",
     "description": "优化引用图片视觉输入",
-    "hint": "开启后，在提供独立图片准备入口的 AstrBot 中，记录当前 Reply.chain 嵌入图片的来源与下载路径，对下载失败、临时文件失效或内容不可解码的图片尝试通过 OneBot get_msg / get_image / get_file 回取。只选择确认失败的图片追加到 req.image_urls，恢复后先完成原生格式转换和缩放，再交给转述或视觉模型，不重复追加成功图片，不回填超出上游数量限制的图片。仅回复 ID 的远程图片失败时不再次回取；回取结果无法可靠匹配时不猜测。第三方自建请求仍可补齐当前引用图片，并注入不写入历史的临时说明；已转述的请求不重新追加原图。旧版保留请求阶段兜底，只按引用字符串去重。兼容 NapCat / aiocqhttp 的 bot.call_action；不恢复历史图片、不展开群友合并转发内部图片，不改 req.prompt、req.contexts 或 conversation.history。可能增加本轮图片 token。默认关闭。",
+    "hint": "群友引用图片提问却提示“看不到图”时，自动把漏掉或下载失败的引用图片补回来给模型看。不恢复久远历史图，也不展开合并转发里的图片；可能会略微增加本轮图片消耗。",
     "default": false
   },
   "optimize_group_chat_context": {
     "type": "bool",
     "description": "群聊上下文优化",
-    "hint": "依赖 AstrBot 自带群聊上下文感知。主模型获得最多 20 条初始原文、有效的小模型筛选摘要，以及触发后到首次请求定稿前已完成原生记录的新增消息。初始窗口固定，覆盖第三方插件提前 request_llm、触发消息尚未进入缓存的路径；无普通入站起点的主动请求在首次登记时固定快照。group_message_max_cnt 控制初始群缓存容量，主会话最近历史按 max_turns/trim_turns（旧版 max_context_length/dequeue_context_length）预裁剪，不会把截断前完整 conversation history 全量交给压缩模型。主会话历史里随消息保存的身份快照可供小模型参考，但小模型只提炼相关自然语言事实，原样或改排版复制整张身份卡时视为无效并回退兜底。AstrNa 持久保存最近群聊文本到插件 KV，重启后仍可用于小模型筛选。当前触发者昵称、用户 ID、群信息和当前消息会提供给模型，区分本轮触发者与历史话题源头；筛选不是回复建议。新增原文保留时间、发言人、引用和 @，不设条数上限、不受缓存淘汰影响、不再次压缩；触发消息不重复，相同文本的不同发言保留。首次本地 Runner 构造供应商输入后不再追加，重试、备用供应商及工具续问沿用冻结背景；注入内容不写入会话历史。未配置模型、失败或摘要无效时不会回灌完整初始窗口，仍保留最多 20 条初始原文和可确认新增；初始为空不调用小模型，无新增不生成空区块。触发前尚未格式化的旧消息不补进本轮，不等待额外图片处理。停止、取消、会话移除、关闭及卸载清理在途状态。发送前新增补入依赖本地 Runner、管道观察和可靠记录 ID；旧宿主保留原压缩，Dify/Coze 等外部 Agent 不保证消费新增。默认关闭。",
+    "hint": "用便宜的小模型帮忙筛选群里真正相关的聊天记录并总结要点，同时补齐刚冒出来的新消息，让 Bot 在热闹群里接得上话又省 token。需先开启 AstrBot 自带的“群聊上下文感知”。",
     "default": false
   },
   "group_chat_context_compress_provider_id": {
     "type": "string",
     "description": "群聊上下文压缩模型",
-    "hint": "请选择已配置的聊天模型，推荐 deepseek-v4-flash 等成本低、速度快的小模型。它只筛选固定初始窗口和按当前轮次预裁剪的主会话最近历史，小模型读取的窗口条数与历史轮数全部沿用 AstrBot 当前设置；期间新增消息不再压缩。本轮输入会变化，提示词缓存通常难以命中。留空或失败时保留最多 20 条初始原文；支持本地 Runner 交接时，还会补充发送前可确认的新增消息。旧宿主及外部 Agent 保留既有请求钩子能力。",
+    "hint": "选一个便宜又快的聊天模型来整理群聊摘要（不是主聊天模型）。留空或出错时会自动保留最近最多 20 条群聊原文兜底。",
     "_special": "select_provider",
     "default": "",
     "collapsed": true,
@@ -150,19 +150,19 @@
   "optimize_image_caption": {
     "type": "bool",
     "description": "更好的图像转述",
-    "hint": "开启后，AstrNa 会在 AstrBot 使用独立图片转述模型时，保留用户设置的自定义转述提示词，并把用户当前问题和引用消息文本补充给转述模型，让转述模型带着问题看图，而不是只做全局描述。适用于主模型非多模态、但配置了 AstrBot 图片转述模型的场景；主模型本身支持图片，或 AstrBot 切换整次请求到多模态 fallback provider 时不会干预。默认关闭。",
+    "hint": "给独立图片转述模型补上你当前的问题和引用文字，让它“带着问题看图”，描述更抓重点。只在主模型不能直接看图、需要走转述时生效。",
     "default": false
   },
   "optimize_send_message_to_user": {
     "type": "bool",
     "description": "优化send_message_to_user工具",
-    "hint": "开启后，AstrNa 会在普通聊天中拦截模型误调用 send_message_to_user 发送当前会话纯文本的情况，把这段文本改为普通最终回复，让发送前插件、表情包识别、分段回复、合并转发等正常生效。为保证这些发送前插件能命中，本模块会在普通聊天里提前关闭本轮流式输出；跨会话主动消息、定时任务、live、图片/文件/语音/视频/@ 等非纯文本消息不会接管，仍走 AstrBot 原逻辑。默认关闭。",
+    "hint": "有时候模型会把普通聊天误用工具发出去，绕开分段、表情包、合并转发等插件；开启后会自动把它拉回正常回复流程。为了能被这些插件接住，普通聊天会关闭本轮流式输出；图片、语音和跨会话消息不受影响。",
     "default": false
   },
   "output_length_limit_enabled": {
     "type": "bool",
     "description": "输出字数限制",
-    "hint": "开启后，AstrNa 会在普通 LLM 最终文本回复过长时，调用你选择的清洗模型按人格提示词和主模型思考内容重写成短回复，再把清洗结果放回 AstrBot 正常发送链，让输出增强、分段、合并转发、表情包等发送前插件继续生效。为了避免长文先流式发出，开启后非白名单会话会提前关闭本轮流式输出；Live Mode 会保留流式并跳过限制；定时任务（含 AstrHe 夜间复盘）的最终文字不发给聊天对象，也不限制。默认关闭。",
+    "hint": "当 Bot 突然话痨、复读或输出过长时，自动让小模型按当前人设帮忙精简成短回复再发出。为防长文提前漏出，非白名单会话会关闭本轮流式输出；实时语音模式和后台定时任务不受限制。",
     "default": false
   },
   "output_length_limit_whitelist_umos": {
@@ -171,7 +171,7 @@
     "items": {
       "type": "string"
     },
-    "hint": "每项填写一个 UMO，可逐项添加多个，也可批量导入；命中的会话不会关闭流式，也不会限制输出。适合放行写作群、管理群或需要长回复的私聊。可用 AstrBot 的 /sid 指令获取 UMO。默认留空。",
+    "hint": "填在这里的会话不会限制字数，也不会关流式，适合放行写作群、管理群或需要长文回复的私聊。可用 /sid 指令获取 UMO。",
     "default": [],
     "collapsed": true,
     "condition": {
@@ -181,7 +181,7 @@
   "output_length_limit_max_chars": {
     "type": "int",
     "description": "最多输出字数",
-    "hint": "超过这个字符数才会触发清洗。按字符数计算，中文、英文、标点、emoji 和换行都算；默认 50。清洗模型输出不会二次限制，如果清洗模型未配置、不可用、异常或输出为空，则会硬截断到这个长度。",
+    "hint": "回复超过这个字数就会触发精简，中英文、标点、表情和换行都算在内。默认 50；若没配清洗模型或调用失败，会直接按这个长度截断。",
     "default": 50,
     "collapsed": true,
     "condition": {
@@ -191,7 +191,7 @@
   "output_length_limit_provider_id": {
     "type": "string",
     "description": "输出清洗模型",
-    "hint": "请选择 AstrBot 中已经配置好的聊天模型供应商，推荐使用便宜快速的小模型。该模型只在主模型最终文本超过限制时调用，用于识别提示词注入、模型流口水、重复长篇或无关内容，并按人格提示词、主模型思考内容和原始输出提取原意、改写短回复；调用使用临时 session，不写入会话历史。留空时会直接硬截断。",
+    "hint": "挑一个便宜又快的聊天模型，专门在主模型话太多时帮忙按原意缩成短回复，不占正式聊天记录。留空时会直接硬截断。",
     "_special": "select_provider",
     "default": "",
     "collapsed": true,
@@ -202,7 +202,7 @@
   "output_length_limit_persona_id": {
     "type": "string",
     "description": "输出清洗参考人格",
-    "hint": "可选。选择 AstrBot 人格后，清洗模型会参考该人格提示词改写短回复；留空时使用本轮实际 system prompt，更贴近当前会话的真实人格设置。",
+    "hint": "可选。指定一个参考人格来改写短回复；留空则直接沿用当前会话的人设，语气会更贴合。",
     "_special": "select_persona",
     "default": "",
     "collapsed": true,
@@ -213,13 +213,13 @@
   "hide_tool_call_preamble": {
     "type": "bool",
     "description": "隐藏工具调用前的过场白",
-    "hint": "开启后，模型在调用工具前顺口说的「我去查一下」这类过场白不再发送给用户，多轮工具调用每一轮都不发，只发送最终回答。模型照样会生成这句话，它只是不发送，仍留在模型上下文里；只按「后面是否紧跟工具调用」判断，同一轮里模型若先写了完整回答再调用工具（例如发表情、记忆、send_message_to_user 发图），这段内容也会被隐藏。开启流式输出的会话不处理（流式文字边生成边发送，无法收回）；AstrBot 自己的「🔨 调用工具」状态提示和工具直接发送的结果不受影响；只对 AstrBot 本地 Agent 执行器生效，不覆盖 Dify/Coze 等第三方 Agent。需在下方选择生效范围（群聊/私聊/指定会话 UMO，任一命中即生效），三个范围都未设置时不影响任何会话。默认关闭。",
+    "hint": "让 Bot 调用工具前顺口说的“我去查一下”这类过渡话不再发到群里，等干完活直接发最终结果。流式输出不生效；需在下方勾选生效范围才会起作用。",
     "default": false
   },
   "hide_tool_call_preamble_all_groups": {
     "type": "bool",
     "description": "隐藏所有群聊",
-    "hint": "开启后，所有群聊的工具调用前过场白都不发送。与「隐藏所有私聊」「隐藏的会话 UMO」任一命中即生效。默认关闭。",
+    "hint": "开启后，所有群聊里调用工具前的过渡话都不会发出。与下方“隐藏所有私聊”“指定会话”满足任意一项即生效。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -229,7 +229,7 @@
   "hide_tool_call_preamble_all_private": {
     "type": "bool",
     "description": "隐藏所有私聊",
-    "hint": "开启后，所有私聊的工具调用前过场白都不发送。与「隐藏所有群聊」「隐藏的会话 UMO」任一命中即生效。默认关闭。",
+    "hint": "开启后，所有私聊里调用工具前的过渡话都不会发出。与“隐藏所有群聊”“指定会话”满足任意一项即生效。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -242,7 +242,7 @@
     "items": {
       "type": "string"
     },
-    "hint": "逐项填写需要隐藏过场白的会话 UMO，可逐项添加多个，也可批量导入；与「隐藏所有群聊」「隐藏所有私聊」任一命中即生效。可用 AstrBot 的 /sid 指令获取 UMO。默认留空。",
+    "hint": "单独指定需要隐藏过渡话的会话 UMO，可逐条添加或批量导入；与上方两个开关满足任意一项即生效。可用 /sid 获取 UMO。",
     "default": [],
     "collapsed": true,
     "condition": {
@@ -252,13 +252,13 @@
   "provide_group_identity_tools": {
     "type": "bool",
     "description": "提供群身份查询工具",
-    "hint": "开启后，AstrNa 会为 Bot 提供按需查询当前群成员身份、群等级、专属头衔、群主、管理员、群成员生日月日，以及当前群近期生日列表的工具；仅支持群聊和可查询成员信息的平台。这个功能不会主动注入到每轮上下文，只有模型需要查询群身份、群头衔、群等级、群主、管理员、某个群友生日或近期群友生日时才调用；不会查询跨群信息，生日不会返回年份。默认关闭。",
+    "hint": "给 Bot 装上按需查询工具，需要时再去查群主、管理员、头衔、等级或群友生日（不含年份），不用每轮都硬塞进上下文占 token。只查当前群，仅支持可查群成员的平台。",
     "default": false
   },
   "parallel_tool_use_enabled": {
     "type": "bool",
     "description": "LLM 并发工具调用",
-    "hint": "开启后，AstrNa 会为模型注册一个批量工具入口，让多个互不依赖的工具同时执行。升级后默认关闭；只有同时在 AstrNa Dashboard → LLM 并发工具调用 → 功能设置中逐项选择了允许并发的工具，批量入口才会注册。允许名单不会授予额外权限，AstrBot 的管理员权限、人格工具范围、会话插件开关和工具停用状态仍然生效。send_message_to_user、Handoff、后台任务和批量工具自身永远不能选择。",
+    "hint": "让 Bot 一次同时跑多个互不干扰的工具（比如同时搜几个资料），少干等。需在 AstrNa 控制台 → 功能设置里勾选允许并发的工具后才会生效；原有权限限制不变。",
     "default": false
   },
   "parallel_tool_use_allowlist": {
@@ -267,20 +267,20 @@
     "items": {
       "type": "string"
     },
-    "hint": "内部配置。请前往 AstrNa Dashboard → LLM 并发工具调用 → 功能设置，按插件、MCP 服务或 AstrBot 内置工具逐项选择；不要在原生配置页手工填写。",
+    "hint": "请前往 AstrNa 控制台 → LLM 并发工具调用 → 功能设置中勾选管理，无需在这里手动填写。",
     "default": [],
     "invisible": true
   },
   "provider_session_headers_enabled": {
     "type": "bool",
     "description": "供应商会话请求头",
-    "hint": "开启后，AstrNa 会给所有 LLM 供应商（OpenAI/Anthropic/Gemini 及其兼容源）的请求附加 x-opencode-session 会话头与真实的 AstrBot/AstrNa User-Agent。opencode go 等上游要求请求明确标识自身并携带 x-opencode-session，否则直接 400；按会话稳定的 id 供支持它的上游优化路由和提示词缓存，是否独占缓存或每次命中由上游决定。会话 id 是会话标识（UMO）的 sha256 摘要，不包含原始账号或群号；不传会话 id 的辅助调用（如上下文压缩）使用固定 aux 标识，只用于携带合规会话头。默认关闭。",
+    "hint": "给发往模型上游的请求带上稳定的加密会话标识和真实客户端信息，用来兼容 opencode go 等要求携带会话头的上游，并帮助支持它的上游优化缓存命中。不含原始群号或账号信息。",
     "default": false
   },
   "provider_session_headers_user_agent": {
     "type": "bool",
     "description": "替换供应商默认 User-Agent",
-    "hint": "开启后，仅在请求的 User-Agent 以 SDK 出厂前缀开头（如 AsyncOpenAI/Python）时替换为真实的 AstrBot/AstrNa 标识；普通手填 User-Agent 不会被覆盖，但以 SDK 前缀开头的手填值会被视为默认值替换。默认开启。",
+    "hint": "把 SDK 自带的默认客户端标识替换为真实的 AstrBot/AstrNa 信息，方便上游识别；你手动填的自定义值不会被覆盖。",
     "default": true,
     "condition": {
       "provider_session_headers_enabled": true
@@ -289,7 +289,7 @@
   "provider_session_headers_extra_name": {
     "type": "string",
     "description": "额外会话头名",
-    "hint": "除 x-opencode-session 外，再用同一个会话 id 多写一个自定义头名（如 x-session-id），供其他上游识别。仅允许字母、数字和连字符，最长 64 字符；留空表示不加。默认留空。",
+    "hint": "可选。额外再多附带一个自定义请求头名（如 x-session-id）传同一个会话标识，方便其他上游识别。只能填字母、数字和连字符，最多 64 字，留空不加。",
     "default": "",
     "condition": {
       "provider_session_headers_enabled": true
@@ -298,13 +298,13 @@
   "optimize_reply_target_history": {
     "type": "bool",
     "description": "优化回复历史标记",
-    "hint": "开启后，AstrNa 会在发给模型前临时补上一句中文回复指向说明（谁发的消息、引用了谁、被引用的是 Bot 对谁的回复），帮模型在群聊里分清对话对象，并顺手清掉历史或回复里误带出的内部标记。QQ 官方 Bot 平台缺少普通群友的引用发送者信息，如果只想识别 QQ 官方 Bot 自己发出的消息与媒体，可以打开下方的「引用媒体增强」。不会改写实际发到聊天平台的消息。默认关闭。",
+    "hint": "发给模型前临时补上一句中文说明，标清“谁发了消息、引用了谁”，帮 Bot 在热闹群聊里分清对话对象，不改动实际发出去的消息。QQ 官方 Bot 拿不到普通群友的引用发送者。",
     "default": false
   },
   "reply_target_media_enhance": {
     "type": "bool",
     "description": "引用媒体增强",
-    "hint": "开启后，当群友引用 Bot 自己（含插件）发出的图片、语音、视频或文件时，AstrNa 会明确告诉模型这些附件是 Bot 自己发的，避免模型误以为是当前说话的人发来的；同时支持原生 qq_official / qq_official_webhook 按账号实例追踪 Bot 发出的消息。来源不明确时不会瞎猜。默认关闭。",
+    "hint": "群友引用 Bot 自己发的图片、语音、视频或文件时，明确告诉模型这是 Bot 自己发过的，避免它误以为是群友发的；同时支持 QQ 官方 Bot 追踪自己发出的消息。拿不准时不会瞎猜。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -314,13 +314,13 @@
   "disable_group_at_bot_wake": {
     "type": "bool",
     "description": "关闭群聊 @Bot 唤醒",
-    "hint": "开启后，指定群聊中的 @Bot 不再单独触发 AstrBot 默认回复，消息会像普通群消息一样继续进入群聊上下文、插件和主动回复流程。唤醒词与已识别的有效指令仍然优先；不影响私聊、@全体或 @ 其他成员。默认关闭。",
+    "hint": "在指定群里，@Bot 不再直接触发默认回复，消息会像普通群聊一样继续被记录或交给主动回复等插件处理。唤醒词和有效指令不受影响，也不影响私聊。",
     "default": false
   },
   "disable_group_at_bot_wake_all_groups": {
     "type": "bool",
     "description": "应用于所有群聊",
-    "hint": "开启后，关闭所有群聊的 @Bot 唤醒，并忽略下方群聊 ID 列表。关闭且列表为空时不会影响任何群。默认关闭。",
+    "hint": "对所有群聊关闭 @Bot 唤醒，开启后会忽略下方群号列表；本项关闭且列表为空时不会影响任何群。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -333,7 +333,7 @@
     "items": {
       "type": "string"
     },
-    "hint": "每项填写一个群聊 ID，不需要 UMO；可用 AstrBot 的 /sid 查看群号。开启“应用于所有群聊”时此列表会被忽略；两者都未设置时不会影响任何群。不同平台恰好使用相同群 ID 时会同时命中。",
+    "hint": "填写要关闭 @Bot 唤醒的群号（纯群号，不用 UMO，可用 /sid 查看）。开启“应用于所有群聊”时此列表不生效。",
     "default": [],
     "collapsed": true,
     "condition": {
@@ -343,13 +343,13 @@
   "disable_group_reply_to_bot_wake": {
     "type": "bool",
     "description": "关闭群聊引用 Bot 唤醒",
-    "hint": "开启后，指定群聊中引用 Bot 消息不再单独触发 AstrBot 默认回复，消息会像普通群消息一样继续进入群聊上下文、插件和主动回复流程。唤醒词与已识别的有效指令仍然优先；不影响引用其他成员。默认关闭。",
+    "hint": "在指定群里，引用回复 Bot 的消息不再直接触发默认回复，消息会像普通群聊一样继续参与记录或主动回复流程。唤醒词和有效指令不受影响。",
     "default": false
   },
   "disable_group_reply_to_bot_wake_all_groups": {
     "type": "bool",
     "description": "应用于所有群聊",
-    "hint": "开启后，关闭所有群聊的引用 Bot 唤醒，并忽略下方群聊 ID 列表。关闭且列表为空时不会影响任何群。默认关闭。",
+    "hint": "对所有群聊关闭引用 Bot 唤醒，开启后会忽略下方群号列表；本项关闭且列表为空时不会影响任何群。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -362,7 +362,7 @@
     "items": {
       "type": "string"
     },
-    "hint": "每项填写一个群聊 ID，不需要 UMO；可用 AstrBot 的 /sid 查看群号。开启“应用于所有群聊”时此列表会被忽略；两者都未设置时不会影响任何群。不同平台恰好使用相同群 ID 时会同时命中。QQ 官方 Bot 无法可靠识别被引用消息的发送者，因此不会猜测。",
+    "hint": "填写要关闭引用唤醒的群号（纯群号，不用 UMO，可用 /sid 查看）。开启“应用于所有群聊”时此列表不生效；QQ 官方 Bot 无法判断被引用人，不会瞎猜。",
     "default": [],
     "collapsed": true,
     "condition": {
@@ -372,19 +372,19 @@
   "unlock_group_sender_concurrency": {
     "type": "bool",
     "description": "解锁群聊并发回复（实验性）",
-    "hint": "⚠️ 实验性功能，请谨慎启用。AstrBot 默认会让同一个群或私聊里的 LLM 回复一条一条排队；开启后，AstrNa 会把群聊里的 LLM 排队粒度改成“按群友分别排队”，让同一个群内不同群友的模型生成和工具链继续在后台并发。同一个群的实际消息发送会按整轮串行：谁先产生第一条需要发送的消息，谁先连续发完本轮工具状态、工具直出、分段回复、媒体和合并转发，其他回复不会插进来。普通群聊会自动关闭本轮流式输出，避免不同回复边生成边发送时互相穿插；同一群友连续发消息、私聊、主动消息、定时任务和 Live Mode 仍保持原有串行或专用行为。AstrBot 4.30 起宿主改用 AgentSession，AstrNa 会为每个群友建立独立执行通道并仍写回同一个 conversation，提交历史时按最新位置原子续写；`/stop` 只停止发起者名下的工作，`/reset`、`/new` 仍停止整个会话。此功能会调整消息处理时序；与消息防抖、分段回复、合并转发或其他可能改写/延迟/取消消息流程的插件同时开启时请格外谨慎，若出现回复顺序、上下文或历史记录异常，请立刻关闭。本功能会尽量保留防抖插件的合并消息和取消旧回复逻辑，但无法保证兼容所有干扰消息流水线的插件。默认关闭。",
+    "hint": "⚠️ 实验性功能。打破群里“所有人排一队”的限制，让不同群友的提问在后台同时思考、互不干等；发消息时仍按整轮顺序发出，不会互相插话。普通群聊会自动关闭流式输出，同一人连发、私聊和定时任务保持串行；与其他改动消息时序的插件同开时若出现异常请先关闭。",
     "default": false
   },
   "auto_cleanup_astrbot_cache": {
     "type": "bool",
     "description": "自动清理 AstrBot 缓存",
-    "hint": "开启后，AstrNa 会每天 00:00 尝试调用 AstrBot 原生缓存清理，只清理临时缓存 cache，不清理日志 logs。清理前会等待 AstrBot 主要 LLM、Agent、发送链路等活动空闲：插件启动后至少等待 10 分钟，且最近 10 分钟内没有 AstrNa 能观察到的聊天活动；如果到点时仍忙，会延迟 30 分钟后重试。这个功能清理的是磁盘临时缓存，不等于直接释放 Python 进程内存。默认关闭。",
+    "hint": "每天零点趁 Bot 空闲时自动清理 AstrBot 临时缓存，帮硬盘瘦身，不碰日志。如果到点正忙会稍后重试；清理的是磁盘缓存，不是直接降内存。",
     "default": false
   },
   "custom_builtin_commands_enabled": {
     "type": "bool",
     "description": "自定义开启 AstrBot 内置指令",
-    "hint": "开启后，AstrNa 会接管 AstrBot 核心内置指令的可用范围：下方多选列表里选中的指令可以使用，没选中的核心内置指令不能使用；即使 AstrBot 全局开启了“禁用自带指令”，这里选中的指令也会继续走 AstrBot 原本的参数解析、管理员权限、指令重命名和单指令禁用逻辑。只管理 AstrBot Core 自带的 /help、/sid、/reset 等基础指令，不影响第三方插件或 builtin_commands_extension 扩展指令。默认关闭。",
+    "hint": "自由勾选保留哪些 AstrBot 自带基础指令（如 /help、/sid、/reset），没选中的不能用，原有权限和重命名规则不变。不影响第三方插件指令。",
     "default": false
   },
   "custom_builtin_commands_allowlist": {
@@ -419,7 +419,7 @@
       "/set - 设置当前会话变量",
       "/unset - 删除当前会话变量"
     ],
-    "hint": "多选需要保留的 AstrBot 核心内置指令。保存值使用不带斜杠的 canonical 名称；如果 AstrBot 指令管理里把某个指令重命名，仍按这里选择的原始功能放行。列表为空时，核心内置指令全部不可用。",
+    "hint": "多选要放行的 AstrBot 核心内置指令；即使在指令管理里改过名，也会按原功能放行。一个都不选则全部停用。",
     "default": [],
     "collapsed": true,
     "condition": {
@@ -429,13 +429,13 @@
   "issue_assistant_enabled": {
     "type": "bool",
     "description": "自动报错分析与 Issue 助手（实验性）",
-    "hint": "⚠️ 实验性功能，默认关闭。开启后，AstrNa 会在插件处理消息报错时读取已脱敏 traceback，调用当前 LLM 判断是否是真实问题，并在需要时提醒触发本轮消息的用户；后续忽略、源码分析、生成草稿和提交 Issue 都需要触发者或管理员确认。群聊提醒会发送到当前会话，群成员可能都能看到。第一版主要处理 AstrBot on_plugin_error 能捕获的插件报错，Core 级日志会提示用户临时开启 DEBUG/文件日志后补充复现信息。发送给 LLM 和 GitHub Issue 正文的内容都会先脱敏，但提交前仍建议人工检查；脱敏可能遮盖部分有用数字。",
+    "hint": "⚠️ 实验性功能。插件报错时自动脱敏分析原因，经你确认后可生成或提交 GitHub Issue。发送前会自动遮盖敏感信息，提交前仍建议人工过目。",
     "default": false
   },
   "issue_assistant_devkit_enabled": {
     "type": "bool",
     "description": "开发工具箱（提供阅读源码和修改源码的功能）",
-    "hint": "开启后，AstrNa 会在自动报错分析与 Issue 助手流程中提供源码辅助分析入口。请先在插件市场搜索并安装并启用弥亚开发工具箱至少 2.6.0 版本；推荐先把维护者配置为 AstrBot 管理员，弥亚开发工具箱保持默认工具组全开通常即可使用。若使用者不是 AstrBot 管理员，需要在弥亚开发工具箱 allowed_ids 中额外放行该用户；若开启了弥亚开发工具箱分群配置，请确认当前群聊或私聊没有禁用 safe_read、rg_search、code_explore、code_pack、git_diff、test_runner、safe_edit 等源码阅读、搜索、测试和安全编辑工具。AstrNa 只负责流程协调，不绕过弥亚开发工具箱的权限和安全编辑机制；如果需要修改源码，必须由目标用户或管理员明确确认后，再交给弥亚开发工具箱的安全编辑工具处理。默认关闭。",
+    "hint": "在报错分析流程中接入源码排查和修改辅助。需先安装并启用「弥亚开发工具箱」2.6.0 及以上版本，建议将维护者设为 AstrBot 管理员；修改源码前必须经人工确认。",
     "default": false,
     "collapsed": true,
     "condition": {
@@ -445,7 +445,7 @@
   "issue_assistant_target_umo": {
     "type": "string",
     "description": "Issue 助手通知/处理 UMO",
-    "hint": "建议优先填写维护者私聊 UMO，也可以填写管理群 UMO；可用 AstrBot 的 /sid 指令获取，格式类似 aiocqhttp:FriendMessage:QQ号 或 aiocqhttp:GroupMessage:群号。配置后，AstrNa 检测到插件报错时会把提醒发送到这个绑定会话，并把待处理 Issue 流程绑定到这里；普通群聊里不会突然发送报错提醒。后续 /astrna issue 命令和自然语言 Issue 工具默认只能在这个 UMO 中处理，AstrBot 管理员可兜底处理。若使用管理群 UMO，进入源码辅助分析流程后，该管理群后续对话可能临时附带源码分析提示，处理完请及时 draft、ignore 或 cancel。留空时 AstrNa 只记录和分析报错，不主动发送提醒，避免打扰原聊天群。",
+    "hint": "填写接收报错提醒和处理 Issue 的会话 UMO（推荐填维护者私聊，可用 /sid 获取），避免在普通群里突然刷报错。留空时只记录分析，不主动发提醒。",
     "default": "",
     "collapsed": true,
     "condition": {
@@ -455,7 +455,7 @@
   "issue_assistant_github_token": {
     "type": "string",
     "description": "GitHub API Token",
-    "hint": "可选。留空时只能生成 Issue 草稿，不能自动提交。建议使用 GitHub Fine-grained Personal Access Token：GitHub Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens，只给目标仓库 Issues: Read and write；若需要读取私有仓库 Issue 模板，再给 Contents: Read。AstrNa 不会把 Token 发送给 LLM，也不会写入 Issue 内容；AstrNa 自身日志会尽量脱敏，但 AstrBot Core 原始报错日志取决于 AstrBot。",
+    "hint": "可选。填上才能自动提交 GitHub Issue，留空只生成草稿。建议使用 Fine-grained Token，只给目标仓库开 Issues 读写权限即可；Token 不会发给模型，也不会写进 Issue。",
     "default": "",
     "collapsed": true,
     "condition": {
