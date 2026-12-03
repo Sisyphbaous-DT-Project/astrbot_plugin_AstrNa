@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
+from ..utils.event_stop import (
+    STOP_AWARE_COMPLETED,
+    StopAwareScopeToken,
+    StopAwareTaskScope,
+    event_requests_stop,
+)
+from ..utils.host_compat import is_internal_result_context
 from ..utils.patching import (
     is_wrapper_active,
     mark_wrapper_active,
@@ -15,10 +24,22 @@ from ..utils.patching import (
 
 
 IMAGE_HISTORY_PLACEHOLDER = "[历史图片：已省略原始图像，仅保留占位符]"
+IMAGE_HISTORY_CAPTION_SAVE_WAIT = 30.0
+IMAGE_HISTORY_CAPTION_TASK_TIMEOUT = 60.0
+DEFAULT_IMAGE_HISTORY_CAPTION_PROMPT = "Please describe the image using Chinese."
+
+
+@dataclass(frozen=True)
+class _ImageHistoryCaptionPending:
+    task: asyncio.Task[str]
+    sources: tuple[str, ...]
+    event: Any
+    scope_token: StopAwareScopeToken
+    generation: object
 
 
 class ImageHistoryContextModule:
-    """清理历史上下文中的 base64 图片，避免旧图反复撑爆 prompt。"""
+    """清理历史 base64 图片，并可并发准备持久的图片转述摘要。"""
 
     _agent_history_module: Any = None
     _agent_history_original: Any = None
@@ -36,6 +57,10 @@ class ImageHistoryContextModule:
         self._missing_stage_warned = False
         self._missing_method_warned = False
         self._missing_session_warned = False
+        self._caption_enabled = False
+        self._caption_generation = object()
+        self._caption_scope = StopAwareTaskScope()
+        self._caption_tasks: set[asyncio.Task[str]] = set()
 
     def install(self) -> bool:
         module_cls = type(self)
@@ -81,7 +106,7 @@ class ImageHistoryContextModule:
                     active_module = None
                 if active_module is not None:
                     try:
-                        args, kwargs = active_module.optimize_save_history_call(
+                        args, kwargs = await active_module.optimize_save_history_call_async(
                             original_save_agent_history,
                             args,
                             kwargs,
@@ -156,7 +181,7 @@ class ImageHistoryContextModule:
                     active_module = None
                 if active_module is not None:
                     try:
-                        args, kwargs = active_module.optimize_save_history_call(
+                        args, kwargs = await active_module.optimize_save_history_call_async(
                             original_save_to_history,
                             args,
                             kwargs,
@@ -176,7 +201,9 @@ class ImageHistoryContextModule:
 
         return True
 
-    def terminate(self) -> None:
+    def terminate(self, *, preserve_state: bool = False) -> None:
+        if not preserve_state:
+            self.configure_caption(False)
         module_cls = type(self)
         if self._installed and module_cls._active_module is self:
             module_cls.restore_patch()
@@ -218,6 +245,143 @@ class ImageHistoryContextModule:
         cls._agent_session_module = None
         cls._agent_session_original = None
 
+    def configure_caption(self, enabled: bool) -> None:
+        """同步子开关；真实关闭时取消全部在途转述，链重排不调用这里。"""
+        enabled = bool(enabled)
+        if self._caption_enabled == enabled:
+            return
+        self._caption_enabled = enabled
+        if enabled:
+            return
+        self._caption_generation = object()
+        self._caption_scope.cancel_pending()
+        for task in tuple(self._caption_tasks):
+            if not task.done():
+                task.cancel()
+
+    def start_caption(
+        self,
+        *,
+        context: Any,
+        event: Any,
+        req: Any,
+        config: Mapping[str, Any],
+        image_caption: Any = None,
+    ) -> bool:
+        """冻结本轮图片与配置，在后台并发准备历史摘要。"""
+        if (
+            not self._caption_enabled
+            or not config.get("optimize_image_history_context", False)
+            or not config.get("image_history_caption_enabled", False)
+            or getattr(req, "_astrna_image_history_caption_pending", None) is not None
+            or is_internal_result_context(event=event)
+        ):
+            return False
+        provider_id = config.get("image_history_caption_provider_id", "")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            return False
+        images = collect_caption_images(req)
+        if not images:
+            return False
+
+        image_urls = [url for url, _ in images]
+        sources = tuple(source for _, source in images)
+        caption_config = read_caption_config(context, event)
+        scope_token = self._caption_scope.capture_token()
+        pending = _ImageHistoryCaptionPending(
+            task=asyncio.create_task(
+                self._run_caption_task(
+                    context=context,
+                    event=event,
+                    req=req,
+                    provider_id=provider_id.strip(),
+                    image_urls=image_urls,
+                    caption_config=caption_config,
+                    image_caption=image_caption,
+                    scope_token=scope_token,
+                )
+            ),
+            sources=sources,
+            event=event,
+            scope_token=scope_token,
+            generation=self._caption_generation,
+        )
+        setattr(req, "_astrna_image_history_caption_pending", pending)
+        self._caption_tasks.add(pending.task)
+        pending.task.add_done_callback(self._on_caption_task_done)
+        return True
+
+    async def _run_caption_task(
+        self,
+        *,
+        context: Any,
+        event: Any,
+        req: Any,
+        provider_id: str,
+        image_urls: list[str],
+        caption_config: dict[str, Any],
+        image_caption: Any,
+        scope_token: StopAwareScopeToken,
+    ) -> str:
+        try:
+            result = await self._caption_scope.run(
+                event,
+                lambda: self._request_caption(
+                    context=context,
+                    event=event,
+                    req=req,
+                    provider_id=provider_id,
+                    image_urls=image_urls,
+                    caption_config=caption_config,
+                    image_caption=image_caption,
+                ),
+                timeout=IMAGE_HISTORY_CAPTION_TASK_TIMEOUT,
+                token=scope_token,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._log("warning", "AstrNa 后台图片转述失败，回退原占位符: %s", exc)
+            return ""
+        if result.status != STOP_AWARE_COMPLETED:
+            return ""
+        return str(result.value or "")
+
+    async def _request_caption(
+        self,
+        *,
+        context: Any,
+        event: Any,
+        req: Any,
+        provider_id: str,
+        image_urls: list[str],
+        caption_config: dict[str, Any],
+        image_caption: Any,
+    ) -> str:
+        getter = getattr(context, "get_provider_by_id", None)
+        provider = getter(provider_id) if callable(getter) else None
+        text_chat = getattr(provider, "text_chat", None)
+        if not callable(text_chat):
+            raise RuntimeError("未找到可用的图片转述模型")
+        if image_caption is not None:
+            caption_config = await image_caption.build_image_caption_config(
+                event,
+                req,
+                caption_config,
+            )
+        response = await text_chat(
+            prompt=caption_config["image_caption_prompt"],
+            image_urls=image_urls,
+        )
+        return str(getattr(response, "completion_text", "") or "").strip()
+
+    def _on_caption_task_done(self, task: asyncio.Task[str]) -> None:
+        self._caption_tasks.discard(task)
+        try:
+            task.exception()
+        except BaseException:
+            pass
+
     def sanitize_request(self, req: Any) -> None:
         if req is None:
             return
@@ -245,11 +409,66 @@ class ImageHistoryContextModule:
                 except Exception:  # noqa: BLE001
                     pass
 
+    async def optimize_save_history_call_async(
+        self,
+        original_method: Any,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        req = parse_save_history_request(original_method, args, kwargs)
+        summary = await self._wait_for_caption_summary(req)
+        return self.optimize_save_history_call(
+            original_method,
+            args,
+            kwargs,
+            caption_summary=summary,
+        )
+
+    async def _wait_for_caption_summary(self, req: Any) -> str:
+        pending = getattr(req, "_astrna_image_history_caption_pending", None)
+        if (
+            pending is None
+            or not self._caption_enabled
+            or pending.generation is not self._caption_generation
+        ):
+            return ""
+        if event_requests_stop(pending.event):
+            if not pending.task.done():
+                pending.task.cancel()
+            return ""
+        try:
+            result = await self._caption_scope.run(
+                pending.event,
+                lambda: pending.task,
+                timeout=IMAGE_HISTORY_CAPTION_SAVE_WAIT,
+                token=pending.scope_token,
+            )
+        except asyncio.TimeoutError:
+            self._log("debug", "AstrNa 等待后台图片转述超时，使用原占位符。")
+            return ""
+        except asyncio.CancelledError:
+            # 后台任务取消只回退；保存协程自身被取消仍向上传播。
+            if pending.task.cancelled() and not asyncio.current_task().cancelling():
+                return ""
+            raise
+        if result.status != STOP_AWARE_COMPLETED:
+            return ""
+        caption = str(result.value or "").strip()
+        if not caption:
+            return ""
+        sources = "、".join(
+            f"图 {index}（{source}）"
+            for index, source in enumerate(pending.sources, start=1)
+        )
+        return f"[本轮图片转述]\n{sources}\n{caption}"
+
     def optimize_save_history_call(
         self,
         original_method: Any,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
+        *,
+        caption_summary: str = "",
     ) -> tuple[tuple[Any, ...], dict[str, Any]]:
         """把清理后的副本当作 all_messages 传入原生保存入口。
 
@@ -265,7 +484,20 @@ class ImageHistoryContextModule:
         if not isinstance(all_messages, list):
             return args, kwargs
 
+        target_index = None
+        if caption_summary:
+            target_index = find_caption_user_index(
+                all_messages,
+                parse_save_history_request(original_method, args, kwargs),
+            )
         sanitized_messages, changed = sanitize_messages(all_messages)
+        if target_index is not None:
+            sanitized_messages, caption_changed = append_caption_summary(
+                sanitized_messages,
+                target_index,
+                caption_summary,
+            )
+            changed = changed or caption_changed
         if not changed:
             return args, kwargs
 
@@ -275,6 +507,166 @@ class ImageHistoryContextModule:
         log = getattr(self.logger, level, None)
         if callable(log):
             log(*args)
+
+
+def read_caption_config(context: Any, event: Any) -> dict[str, Any]:
+    """读取当前 UMO 的有效转述提示词，缺失时回退全局配置。"""
+    get_config = getattr(context, "get_config", None)
+    effective_config = None
+    if callable(get_config):
+        try:
+            effective_config = get_config(
+                umo=getattr(event, "unified_msg_origin", None),
+            )
+        except Exception:  # noqa: BLE001
+            effective_config = None
+    def provider_settings(config: Any) -> Mapping[str, Any]:
+        if isinstance(config, Mapping) and isinstance(
+            config.get("provider_settings"),
+            Mapping,
+        ):
+            return config["provider_settings"]
+        return {}
+
+    effective_settings = provider_settings(effective_config)
+    global_config = None
+    if callable(get_config) and not effective_settings.get("image_caption_prompt"):
+        try:
+            global_config = get_config()
+        except Exception:  # noqa: BLE001
+            global_config = None
+    global_settings = provider_settings(global_config)
+    prompt = DEFAULT_IMAGE_HISTORY_CAPTION_PROMPT
+    for candidate in (
+        effective_settings.get("image_caption_prompt"),
+        global_settings.get("image_caption_prompt"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            prompt = candidate
+            break
+    caption_config = dict(effective_settings or global_settings)
+    caption_config["image_caption_prompt"] = prompt
+    return caption_config
+
+
+def collect_caption_images(req: Any) -> list[tuple[str, str]]:
+    """按宿主组装顺序收集持久图片，临时图片不生成持久摘要。"""
+    images: list[tuple[str, str]] = []
+    for part in getattr(req, "extra_user_content_parts", None) or []:
+        if isinstance(part, dict):
+            part_type = part.get("type")
+            image_url = part.get("image_url")
+            temporary = bool(part.get("_no_save"))
+        else:
+            part_type = getattr(part, "type", None)
+            image_url = getattr(part, "image_url", None)
+            temporary = bool(getattr(part, "_no_save", False))
+        url = extract_image_url(image_url)
+        if part_type == "image_url" and url and not temporary:
+            images.append((url, "引用图"))
+    for url in getattr(req, "image_urls", None) or []:
+        if isinstance(url, str) and url:
+            images.append((url, "图片"))
+    return images
+
+
+def find_caption_user_index(messages: list[Any], req: Any) -> int | None:
+    """在清理前定位本轮带原图的初始用户消息。"""
+    contexts = getattr(req, "contexts", None)
+    if not isinstance(contexts, list):
+        return None
+
+    def is_initial_image_user(message: Any) -> bool:
+        role = message.get("role") if isinstance(message, dict) else getattr(message, "role", None)
+        temporary = (
+            bool(message.get("_no_save"))
+            if isinstance(message, dict)
+            else bool(getattr(message, "_no_save", False))
+        )
+        content = (
+            message.get("content")
+            if isinstance(message, dict)
+            else getattr(message, "content", None)
+        )
+        return (
+            role == "user"
+            and not temporary
+            and isinstance(content, list)
+            and any(is_base64_image_part(part) for part in content)
+        )
+
+    def is_tool_image_followup(pos: int) -> bool:
+        if pos <= 0:
+            return False
+        prev = messages[pos - 1]
+        prev_role = prev.get("role") if isinstance(prev, dict) else getattr(prev, "role", None)
+        return prev_role == "tool"
+
+    # 4.30 的续轮标记可排除工具图片和追问；压缩后当前轮仍保留在末尾。
+    if any(
+        hasattr(message, "_turn_continuation")
+        or (isinstance(message, dict) and "_turn_continuation" in message)
+        for message in messages
+    ):
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            continuation = (
+                bool(message.get("_turn_continuation"))
+                if isinstance(message, dict)
+                else bool(getattr(message, "_turn_continuation", False))
+            )
+            if (
+                not continuation
+                and not is_tool_image_followup(index)
+                and is_initial_image_user(message)
+            ):
+                return index
+        return None
+
+    index = len(contexts) + (1 if getattr(req, "system_prompt", "") else 0)
+    if index < len(messages) and is_initial_image_user(messages[index]):
+        return index
+
+    # 旧版裁剪上下文后 req.contexts 仍保留旧长度；排除紧跟 tool 的工具图片，回退找本轮带原图 user。
+    for pos in range(len(messages) - 1, -1, -1):
+        if not is_tool_image_followup(pos) and is_initial_image_user(messages[pos]):
+            return pos
+    return None
+
+
+def append_caption_summary(
+    messages: list[Any],
+    index: int,
+    summary: str,
+) -> tuple[list[Any], bool]:
+    """在已确认的初始用户消息下标追加摘要。"""
+    message = messages[index]
+    content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+    if not isinstance(content, list):
+        return messages, False
+    template = next(
+        (
+            part
+            for part in content
+            if not (
+                bool(part.get("_no_save"))
+                if isinstance(part, dict)
+                else bool(getattr(part, "_no_save", False))
+            )
+        ),
+        None,
+    )
+    if template is None:
+        return messages, False
+    updated_content = [*content, create_text_part_like(template, summary)]
+    if isinstance(message, dict):
+        updated_message = dict(message)
+        updated_message["content"] = updated_content
+    else:
+        updated_message = clone_message(message, content=updated_content)
+    updated_messages = list(messages)
+    updated_messages[index] = updated_message
+    return updated_messages, True
 
 
 def sanitize_contexts(contexts: list[Any]) -> tuple[list[Any], bool]:
@@ -445,6 +837,25 @@ def serialize_history_like(original: Any, contexts: list[Any]) -> Any:
     if isinstance(original, str):
         return json.dumps(contexts, ensure_ascii=False)
     return contexts
+
+
+def parse_save_history_request(
+    original_method: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any | None:
+    if "req" in kwargs:
+        return kwargs["req"]
+    try:
+        signature = inspect.signature(original_method)
+        bound = signature.bind_partial(*args, **kwargs)
+    except Exception:  # noqa: BLE001
+        bound = None
+    if bound is not None and "req" in bound.arguments:
+        return bound.arguments["req"]
+    if len(args) > 2:
+        return args[2]
+    return None
 
 
 def parse_save_history_call(

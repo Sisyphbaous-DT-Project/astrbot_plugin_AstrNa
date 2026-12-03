@@ -18,6 +18,7 @@ DASHBOARD_CSS = (
 EXPECTED_PARENTS_WITH_SETTINGS = {
     "optimize_identity_metadata",
     "optimize_forward_nodes",
+    "optimize_image_history_context",
     "optimize_group_chat_context",
     "output_length_limit_enabled",
     "hide_tool_call_preamble",
@@ -185,7 +186,7 @@ def test_fallback_catalog_keeps_all_settings_readonly():
     for parent in EXPECTED_PARENTS_WITH_SETTINGS:
         assert f"{parent}: [" in text, parent
     # 全部静态子配置条目
-    assert text.count("    setting(") == 26
+    assert text.count("    setting(") == 28
     # 状态未知时不能伪装成真实值
     assert "value: null" in text
     assert "configured: null" in text

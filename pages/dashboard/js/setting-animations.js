@@ -271,6 +271,65 @@ function buildForwardHard(stage, ctx) {
   });
 }
 
+/* ---------- 优化图片历史上下文 ---------- */
+
+function buildImageHistoryCaptionToggle(stage, ctx) {
+  return scene(stage, ctx, (g, value) => {
+    const enabled = Boolean(value);
+    box(g, 20, 30, 110, 42, "#123f5a");
+    label(g, 30, 56, "当轮原图", { size: 11 });
+    box(g, 260, 30, 120, 42, "#1d4a1d");
+    label(g, 272, 56, "主模型直看", { size: 11, color: COLOR.ok });
+    arrow(g, 132, 50, 258, 50, COLOR.ok);
+    const flowColor = enabled ? COLOR.ok : COLOR.gray;
+    box(g, 140, 105, 120, 44, "#0a2b2b", { stroke: flowColor });
+    label(g, 150, 125, "后台图片转述", { size: 10, color: flowColor, bold: enabled });
+    label(g, 150, 140, enabled ? "与主回复并发" : "未启用", { size: 9, color: COLOR.gray });
+    const flow = arrow(g, 80, 74, 158, 103, flowColor);
+    box(g, 190, 180, 190, 36, enabled ? "#1d4a1d" : "#4a3a1d");
+    label(g, 202, 203, enabled ? "历史：占位符 + 图片摘要" : "历史：仅原占位符", {
+      size: 10, color: enabled ? COLOR.ok : COLOR.warn,
+    });
+    arrow(g, 210, 151, 258, 178, flowColor);
+    return {
+      caption: enabled
+        ? "开启：主模型当轮直看原图，后台并发转述，历史保留摘要"
+        : "关闭：历史旧图只保留原占位符，当轮主回复不受影响",
+      animate: enabled
+        ? () => ctx.gsap.to(flow, { opacity: 0.25, duration: 0.5, repeat: -1, yoyo: true })
+        : null,
+    };
+  });
+}
+
+function buildImageHistoryCaptionProvider(stage, ctx) {
+  return scene(stage, ctx, (g, value) => {
+    const configured = Boolean(value);
+    box(g, 20, 88, 100, 44, "#123f5a");
+    label(g, 32, 115, "本轮图片", { size: 11 });
+    const modelColor = configured ? COLOR.ok : COLOR.gray;
+    box(g, 160, 30, 220, 48, "#0a2b2b", { stroke: modelColor });
+    label(g, 172, 52, configured ? "所选视觉模型并发生成摘要" : "未选择视觉模型", {
+      size: 11, color: modelColor, bold: configured,
+    });
+    label(g, 172, 68, configured ? String(value) : "后台转述不会起跑", { size: 9, color: COLOR.gray });
+    const flow = arrow(g, 122, 100, 158, 58, modelColor);
+    box(g, 160, 158, 220, 44, configured ? "#1d4a1d" : "#4a3a1d");
+    label(g, 172, 185, configured ? "摘要写入本轮初始用户消息" : "回退原图片占位符", {
+      size: 10, color: configured ? COLOR.ok : COLOR.warn,
+    });
+    arrow(g, 122, 122, 158, 176, configured ? COLOR.ok : COLOR.warn);
+    return {
+      caption: configured
+        ? `已配置 ${value}：复用图片转述提示词，失败或超时仍回退原占位符`
+        : "未配置模型：保持原图片占位符，不影响主模型当轮看图",
+      animate: configured
+        ? () => ctx.gsap.to(flow, { opacity: 0.25, duration: 0.5, repeat: -1, yoyo: true })
+        : null,
+    };
+  });
+}
+
 /* ---------- 群聊上下文优化 ---------- */
 
 function buildGroupCtxModel(stage, ctx) {
@@ -890,6 +949,8 @@ const BUILDERS = {
   "identity-birthday": buildIdentityBirthday,
   "forward-target-length": buildForwardTarget,
   "forward-hard-limit": buildForwardHard,
+  "image-history-caption-toggle": buildImageHistoryCaptionToggle,
+  "image-history-caption-provider": buildImageHistoryCaptionProvider,
   "groupctx-model": buildGroupCtxModel,
   "output-whitelist": buildOutputWhitelist,
   "output-max-chars": buildOutputMaxChars,

@@ -66,9 +66,10 @@ const FEATURES = [
   feature(
     "optimize_image_history_context",
     "优化图片历史上下文",
-    "旧图片 base64 变成轻量占位符，本轮新图片保持完整。",
-    "历史旧图不再每轮重复占用大量 token，当前消息中的图片仍正常进入模型。",
+    "历史旧图缩成轻量占位符，可选后台并发转述，省 token 也不失忆。",
+    "历史旧图不再重复占用大量 token，当前图片仍正常进入模型；开启后台转述后还会保留图片摘要。",
     ["经常进行多轮图片对话时"],
+    ["后台转述失败或超时自动回退原占位符"],
   ),
   feature(
     "optimize_tool_history_context",
@@ -259,6 +260,16 @@ const FALLBACK_SETTINGS = {
       "单节点最大文本长度，超过后一定强制切开，用来避开平台对单条转发节点的隐藏限制。",
       "forward-hard-limit",
       { notes: ["必须为正整数且不小于目标长度"], state: { value: null } }),
+  ],
+  optimize_image_history_context: [
+    setting("image_history_caption_enabled", "bool", "后台并发图片转述",
+      "主模型这轮照样直接看原图，后台同时让选好的视觉模型把图写成文字；存历史时把摘要补进这条消息，既省 token 又能让 Bot 记得刚才发的图。",
+      "image-history-caption-toggle",
+      { notes: ["存历史前最多等 30 秒，超时或失败就自动退回原占位符"], state: { value: null } }),
+    setting("image_history_caption_provider_id", "provider", "图片历史转述模型",
+      "挑一个 AstrBot 里配好的视觉模型用来写历史摘要，会直接沿用当前会话的“图片转述提示词”，开启“更好的图像转述”也能一起生效。",
+      "image-history-caption-provider",
+      { notes: ["模型不支持看图或报错时会自动退回原占位符"], options: [], state: { value: "", stale: false } }),
   ],
   optimize_group_chat_context: [
     setting("group_chat_context_compress_provider_id", "provider", "群聊上下文压缩模型",

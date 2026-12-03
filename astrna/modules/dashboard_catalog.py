@@ -117,11 +117,11 @@ FEATURES: tuple[dict[str, Any], ...] = (
     _feature(
         "optimize_image_history_context",
         "优化图片历史上下文",
-        "把历史里的旧图片 base64 替换成轻量占位符，避免旧图反复撑爆上下文 token。",
+        "把历史旧图缩成轻量占位符，可选在后台并发生成转述摘要，省 token 也不失忆。",
         "多模态对话中，历史消息里的旧图片 base64 每轮都完整进入请求，token 消耗巨大。"
-        "AstrNa 把旧图片缩成占位符，本轮新图片仍然完整进入模型。",
+        "AstrNa 把旧图片缩成占位符，本轮新图片仍完整进入模型；开启后台转述后还会保留图片摘要。",
         ("经常与 Bot 进行多轮图片对话时",),
-        ("只压缩历史旧图，当前消息的新图片完整保留",),
+        ("只压缩历史旧图，当前消息的新图片完整保留", "后台转述失败或超时自动回退原占位符"),
     ),
     _feature(
         "optimize_tool_history_context",
@@ -384,6 +384,13 @@ def _build_details(key: str, config: Mapping[str, Any]) -> dict[str, Any]:
             "forward_node_max_length": config.get("forward_node_max_length"),
             "forward_node_hard_limit": config.get("forward_node_hard_limit"),
         }
+    if key == "optimize_image_history_context":
+        return {
+            "caption_enabled": _truthy_flag(config, "image_history_caption_enabled"),
+            "caption_provider_configured": _nonempty_text(
+                config, "image_history_caption_provider_id"
+            ),
+        }
     if key == "optimize_group_chat_context":
         return {
             "compress_provider_configured": _nonempty_text(
@@ -466,6 +473,12 @@ def _build_warnings(config: Mapping[str, Any]) -> list[str]:
         config, "issue_assistant_target_umo"
     ):
         warnings.append("Issue 助手已开启但未配置通知 UMO，报错分析结果将无法通知你。")
+    if (
+        _truthy_flag(config, "optimize_image_history_context")
+        and _truthy_flag(config, "image_history_caption_enabled")
+        and not _nonempty_text(config, "image_history_caption_provider_id")
+    ):
+        warnings.append("后台并发图片转述已开启但未选择视觉模型：继续使用原图片占位符。")
     if _truthy_flag(config, "optimize_group_chat_context") and not _nonempty_text(
         config, "group_chat_context_compress_provider_id"
     ):

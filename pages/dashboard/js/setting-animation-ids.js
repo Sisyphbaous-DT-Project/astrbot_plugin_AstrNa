@@ -10,6 +10,8 @@ export const SETTING_ANIMATION_IDS = [
   "identity-birthday",
   "forward-target-length",
   "forward-hard-limit",
+  "image-history-caption-toggle",
+  "image-history-caption-provider",
   "groupctx-model",
   "output-whitelist",
   "output-max-chars",

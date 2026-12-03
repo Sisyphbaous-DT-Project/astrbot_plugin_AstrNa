@@ -9,9 +9,9 @@ AstrNa 是一款面向 AstrBot 的优化插件。它不改 AstrBot Core 源码�
 > 💌 售后：`777879783`
 > 有问题请加，清漪也会蹦出来一起捣鼓。
 
-🎉 AstrNa 当前正式版：`1.8.1`
+🎉 AstrNa 当前正式版：`1.8.2`
 
-当前已测试兼容 AstrBot 版本：`4.30.0`
+当前已测试兼容 AstrBot 版本：`4.30.2`
 
 - 仓库地址：[Sisyphbaous-DT-Project/astrbot_plugin_AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)
 - 作者主页：[Sisyphbaous-DT-Project](https://github.com/Sisyphbaous-DT-Project)
@@ -93,7 +93,7 @@ AstrNa 在 AstrBot WebUI 中内置了一个“功能控制台”页面，作为�
 | 优化合并转发 | 关闭 | 拆短过长合并转发节点，并在 QQ / NapCat 发送失败时自动拆成更小合并转发重试。 |
 | 优化超长回复上下文 | 关闭 | Bot 长回复被合并转发或分段插件改写后，尽量把完整纯文本保留到后续上下文。 |
 | AstrBot插件缓存优化 | 关闭 | 将可安全识别的动态 system prompt 迁移到临时 extra 内容，减少对 prompt cache 的破坏。 |
-| 优化图片历史上下文 | 关闭 | 把历史里的旧图片 base64 替换成轻量占位符，避免旧图反复撑爆上下文 token。 |
+| 优化图片历史上下文 | 关闭 | 把历史旧图缩成轻量占位符，可选后台并发图片转述，在节省 token 的同时保留图片摘要。 |
 | 优化工具调用历史上下文 | 关闭 | 当前工具回合保留完整结果，回合结束后把已完成的历史工具结果替换成轻量占位符。 |
 | 优化引用图片视觉输入 | 关闭 | 为主动回复或第三方插件自建的 LLM 请求补齐当前 Reply 引用图片。 |
 | 群聊上下文优化 | 关闭 | 在 AstrBot 群聊上下文感知启用时，用小模型筛选相关群聊原文并生成简短摘要。 |
@@ -214,9 +214,11 @@ AstrBot 在本轮图片进入模型时，会把图片转换成 OpenAI 多模态�
 开启后，AstrNa 会做两层清理：
 
 - 每轮 LLM 请求前，把旧历史里的图片 base64 替换为 `[历史图片：已省略原始图像，仅保留占位符]`。
-- AstrBot 保存历史前，阻止本轮已经 assemble 出来的图片 base64 继续落库。
+- AstrBot 保存历史前，改写后续模型读取的会话历史投影，不修改 AstrBot 的底层事件日志。
 
 这个功能不会影响当前消息的新图片和当前引用图片：它们仍然会按 AstrBot 原逻辑进入视觉模型，或者进入图片转述模型。已经存在的图片说明、普通文本、身份信息、群聊上下文筛选结果和其他插件临时注入内容也会保留。
+
+如果不想后续对话只剩一句干巴巴的占位符，可以打开折叠子配置「后台并发图片转述」并选一个视觉模型（建议挑响应快的小模型）。主模型这轮照样直接看原图回答，AstrNa 会在后台同时把图转成文字，直接沿用当前会话的「图片转述提示词」，开启「更好的图像转述」也能一起生效；存进历史时把带图片顺序的摘要补在当轮用户消息后面。这样既省了后续轮次的 token，Bot 也能记得之前发过什么图。保存前最多等它 30 秒，真超时、报错或选错模型，就会自动退回原占位符。
 
 ### 优化工具调用历史上下文
 
@@ -536,7 +538,7 @@ AstrNa 主要面向 AstrBot 当前 4.x 版本。当前正式版 `1.8.0-beta2` �
 
 ## 验证状态
 
-本版在 AstrBot `4.30.0` 源码环境中验证。绑定源码时，`ASTRBOT_SOURCE_PATH` 与 `PYTHONPATH` 必须同时指向目标版本，避免测试收集阶段提前缓存其他宿主。下面的 `/path/to/AstrBot` 应替换为实际源码目录，Python 环境需安装该宿主的测试依赖：
+本版在 AstrBot `4.30.2` 源码环境中验证。绑定源码时，`ASTRBOT_SOURCE_PATH` 与 `PYTHONPATH` 必须同时指向目标版本，避免测试收集阶段提前缓存其他宿主。下面的 `/path/to/AstrBot` 应替换为实际源码目录，Python 环境需安装该宿主的测试依赖：
 
 ```bash
 TMPDIR=/tmp PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -rs -p no:cacheprovider
@@ -548,7 +550,9 @@ python -m compileall -q astrna main.py
 git diff --check
 ```
 
-`1.8.1` 修复「输出字数限制」在 AstrBot `4.30.0` 下误伤新版 AstrHe 夜间复盘（`platform_name="astrhe"`）的问题，同时消除「优化超长回复上下文」在 `4.30.0` 启动时的 `_save_to_history` 误报警告，并收录群聊上下文优化跨热重载异步清理竞态修复。
+`1.8.2` 为「优化图片历史上下文」新增「后台并发图片转述」子配置，主模型当轮直看原图的同时后台并发转述并随历史保存；同时完成对 AstrBot `4.30.2` 的核对与回归验证。
+
+历史（`1.8.1`）修复「输出字数限制」在 AstrBot `4.30.0` 下误伤新版 AstrHe 夜间复盘（`platform_name="astrhe"`）的问题，同时消除「优化超长回复上下文」在 `4.30.0` 启动时的 `_save_to_history` 误报警告，并收录群聊上下文优化跨热重载异步清理竞态修复。
 
 历史（`1.8.0`）在 `1.8.0-beta2` 的基础上，补齐了 AstrBot `4.30.0` 新版资源级工具配置/权限存储（`global_resource_settings` / `resource_key`）与 MCP `structuredContent` 的适配，并修复「群聊上下文优化」在清空或删除会话、整平台时未同步作废交接与清理插件 KV 的问题。
 

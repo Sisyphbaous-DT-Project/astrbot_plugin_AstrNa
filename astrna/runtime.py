@@ -55,6 +55,8 @@ DEFAULT_CONFIG = {
     "forward_node_hard_limit": FORWARD_NODE_HARD_LIMIT_DEFAULT,
     "optimize_dynamic_system_prompt": False,
     "optimize_image_history_context": False,
+    "image_history_caption_enabled": False,
+    "image_history_caption_provider_id": "",
     "optimize_tool_history_context": False,
     "optimize_quoted_image_input": False,
     "optimize_group_chat_context": False,
@@ -317,8 +319,8 @@ class AstrNaRuntime:
     def update_dashboard_switch(self, key: str, value: bool) -> None:
         """同步功能控制台修改的单个布尔主开关到合并配置副本。
 
-        只接受 DEFAULT_CONFIG 中的布尔键；其余键一律拒绝。图片准备、转述和
-        追问身份主开关立即同步，其余模块在下一次相关事件中读取配置。
+        只接受 DEFAULT_CONFIG 中的布尔键；其余键一律拒绝。图片准备、图片历史、
+        转述和追问身份主开关立即同步，其余模块在下一次相关事件中读取配置。
         """
         if key not in DEFAULT_CONFIG:
             raise ValueError(f"未知的配置开关: {key}")
@@ -334,6 +336,22 @@ class AstrNaRuntime:
         elif key == "optimize_reply_target_history":
             self.reply_target_history.set_semantic_enabled(value)
             self._configure_quoted_bot_media()
+        elif key == "optimize_image_history_context":
+            if self._closed:
+                return
+            self.image_history_context.configure_caption(
+                value and self.config.get("image_history_caption_enabled", False)
+            )
+            self._rebuild_history_save_chain(
+                image_history_enabled=value,
+                tool_history_enabled=self.config.get(
+                    "optimize_tool_history_context", False
+                ),
+                long_reply_enabled=self.config.get("optimize_long_reply_context", False),
+                group_concurrency_enabled=self.config.get(
+                    "unlock_group_sender_concurrency", False
+                ),
+            )
         elif key == "optimize_image_caption":
             self._configure_image_caption()
         elif key == "unlock_group_sender_concurrency":
@@ -517,6 +535,7 @@ class AstrNaRuntime:
         - 身份元数据四项：同步追问模块，普通消息在下一次 LLM 请求读取；
         - 合并转发长度：重新配置 ForwardNodesModule，无需重启插件；
         - 群聊压缩模型：调用现有 configure()；
+        - 图片历史转述开关：真实关闭时立即取消在途后台任务；
         - 输出限制四项：统一调用 OutputLengthLimiterModule.configure()；
         - 过场白范围三项：统一调用 ToolCallPreambleModule.configure()；
         - 引用媒体增强：热同步 QuotedBotMediaModule 与回复指向的原生 qq_official 来源识别；
@@ -583,6 +602,10 @@ class AstrNaRuntime:
             self._configure_tool_call_preamble()
         elif key in _REPLY_TARGET_SETTING_KEYS:
             self._configure_quoted_bot_media()
+        elif key == "image_history_caption_enabled":
+            self.image_history_context.configure_caption(
+                value and self.config.get("optimize_image_history_context", False)
+            )
 
     async def sanitize_request(self, event: Any, req: Any) -> None:
         lifecycle_token = self._lifecycle_token
@@ -597,6 +620,10 @@ class AstrNaRuntime:
             self.long_reply_context.bind_request_event(event, req)
         image_history_enabled = bool(
             self.config.get("optimize_image_history_context", False)
+        )
+        self.image_history_context.configure_caption(
+            image_history_enabled
+            and self.config.get("image_history_caption_enabled", False)
         )
         tool_history_enabled = bool(
             self.config.get("optimize_tool_history_context", False)
@@ -656,6 +683,18 @@ class AstrNaRuntime:
             await self.quoted_bot_media.optimize(event, req)
             if not self._is_lifecycle_current(lifecycle_token):
                 return
+
+        self.image_history_context.start_caption(
+            context=self.context,
+            event=event,
+            req=req,
+            config=self.config,
+            image_caption=(
+                self.image_caption
+                if self.config.get("optimize_image_caption", False)
+                else None
+            ),
+        )
 
         if self.config.get("optimize_dynamic_system_prompt", False):
             self.dynamic_system_prompt.install()
@@ -947,7 +986,9 @@ class AstrNaRuntime:
             preserve_state=long_reply_enabled,
         )
         self.tool_history_context.terminate()
-        self.image_history_context.terminate()
+        self.image_history_context.terminate(
+            preserve_state=image_history_enabled,
+        )
 
         if image_history_enabled:
             self.image_history_context.install()
@@ -1117,13 +1158,13 @@ class AstrNaRuntime:
         self.gemini_request_headers.terminate()
         # 追问身份与全局入口同批拆除，首个 await 前失效旧代并清理登记。
         self.identity_follow_up.terminate()
+        self.image_history_context.terminate()
         self._terminate_group_sender_concurrency()
         await self.issue_assistant.terminate()
         self.long_reply_context.terminate()
         self.forward_nodes.terminate()
         self.dynamic_system_prompt.terminate()
         self.tool_history_context.terminate()
-        self.image_history_context.terminate()
         self.image_caption.terminate()
         self.send_message_to_user.terminate()
         self.output_length_limiter.terminate()

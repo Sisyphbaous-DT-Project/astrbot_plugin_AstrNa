@@ -14,7 +14,7 @@ def test_metadata_has_required_fields():
     assert metadata["display_name"] == "AstrNa"
     assert "short_desc" not in metadata
     assert metadata["desc"] == "AstrNa是一款AstrBot优化插件"
-    assert metadata["version"] == "1.8.1"
+    assert metadata["version"] == "1.8.2"
     assert metadata["author"] == "C₂₂H₂₅NO₆"
     assert (
         metadata["repo"]
@@ -40,6 +40,8 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
         "optimize_long_reply_context",
         "optimize_dynamic_system_prompt",
         "optimize_image_history_context",
+        "image_history_caption_enabled",
+        "image_history_caption_provider_id",
         "optimize_tool_history_context",
         "optimize_quoted_image_input",
         "optimize_group_chat_context",
@@ -141,6 +143,22 @@ def test_config_schema_is_valid_json_and_has_expected_defaults():
     assert "data:image" in schema["optimize_image_history_context"]["hint"]
     assert "本轮用户新发图片" in schema["optimize_image_history_context"]["hint"]
     assert "默认关闭" in schema["optimize_image_history_context"]["hint"]
+    assert schema["image_history_caption_enabled"] == {
+        "type": "bool",
+        "description": "后台并发图片转述",
+        "hint": schema["image_history_caption_enabled"]["hint"],
+        "default": False,
+        "collapsed": True,
+        "condition": {"optimize_image_history_context": True},
+    }
+    assert "后台" in schema["image_history_caption_enabled"]["hint"]
+    assert schema["image_history_caption_provider_id"]["type"] == "string"
+    assert schema["image_history_caption_provider_id"]["_special"] == "select_provider"
+    assert schema["image_history_caption_provider_id"]["default"] == ""
+    assert schema["image_history_caption_provider_id"]["condition"] == {
+        "optimize_image_history_context": True,
+        "image_history_caption_enabled": True,
+    }
     assert schema["optimize_tool_history_context"]["type"] == "bool"
     assert (
         schema["optimize_tool_history_context"]["description"]
@@ -529,6 +547,7 @@ def test_changelog_contains_release_notes():
     assert "## 1.8.0-beta2" in changelog
     assert "## 1.8.0" in changelog
     assert "## 1.8.1" in changelog
+    assert "## 1.8.2" in changelog
     assert "## 1.2.5" in changelog
     assert "## 1.2.4" in changelog
 
@@ -540,4 +559,4 @@ def test_readme_current_version_matches_metadata():
     version = str(metadata["version"])
     label = "当前测试版" if ".beta" in version else "当前正式版"
     assert f"{label}：`{version}`" in readme
-    assert "当前已测试兼容 AstrBot 版本：`4.30.0`" in readme
+    assert "当前已测试兼容 AstrBot 版本：`4.30.2`" in readme

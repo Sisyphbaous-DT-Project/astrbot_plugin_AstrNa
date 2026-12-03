@@ -75,6 +75,7 @@ class Message:
         self.tool_calls = tool_calls
         self._no_save = no_save
         self._checkpoint_after = None
+        self._turn_continuation = False
 
     def model_copy(self, *, update=None, deep=False):
         copied = Message(
@@ -84,6 +85,7 @@ class Message:
             no_save=self._no_save,
         )
         copied._checkpoint_after = self._checkpoint_after
+        copied._turn_continuation = self._turn_continuation
         return copied
 
 
@@ -198,10 +200,16 @@ def run(coro):
 
 @pytest.fixture(autouse=True)
 def restore_image_history_patch():
+    active_module = ImageHistoryContextModule._active_module
+    if active_module is not None:
+        active_module.configure_caption(False)
     ImageHistoryContextModule.restore_patch()
     DummyInternalAgentSubStage.saved = []
     DummyAgentHistorySaver.reset()
     yield
+    active_module = ImageHistoryContextModule._active_module
+    if active_module is not None:
+        active_module.configure_caption(False)
     ImageHistoryContextModule.restore_patch()
     DummyInternalAgentSubStage.saved = []
     DummyAgentHistorySaver.reset()
@@ -364,21 +372,46 @@ def test_install_and_terminate_restore_original_save_history(astrbot_internal_mo
 def test_save_history_patch_sanitizes_all_messages_before_original_call(
     astrbot_internal_module,
 ):
+    from astrna.modules.reply_target_history import ReplyTargetHistoryModule
+
+    reply_module = ReplyTargetHistoryModule(logger=DummyLogger())
+    reply_module.install()
     module = ImageHistoryContextModule(logger=DummyLogger())
     module.install()
     stage = astrbot_internal_module.internal_cls()
+    request = make_caption_request(
+        [{"role": "user", "content": "旧问"}, {"role": "assistant", "content": "旧答"}] * 2
+    )
+    request.image_urls = [BASE64_IMAGE]
     messages = [
         Message("user", [TextPart("文字"), ImageURLPart(BASE64_IMAGE)]),
+        Message("tool", "工具结果"),
+        Message("user", [ImageURLPart(BASE64_IMAGE)]),
         Message("assistant", "回复"),
     ]
+    for msg in messages:
+        del msg._turn_continuation
 
-    run(stage._save_to_history(object(), object(), object(), messages, object()))
+    async def save():
+        pending = start_caption(
+            module, caption_context(DummyCaptionProvider("旧版摘要")), caption_event(), request
+        )
+        await pending.task
+        await stage._save_to_history(object(), request, object(), messages, object())
 
+    try:
+        run(save())
+    finally:
+        module.terminate()
+        reply_module.terminate()
     saved_messages = stage.saved[-1]["all_messages"]
     assert saved_messages is not messages
     assert saved_messages[0] is not messages[0]
     assert saved_messages[0].content[0].text == "文字"
     assert saved_messages[0].content[1].text == IMAGE_HISTORY_PLACEHOLDER
+    assert "旧版摘要" in saved_messages[0].content[-1].text
+    assert len(saved_messages[2].content) == 1
+    assert saved_messages[2].content[0].text == IMAGE_HISTORY_PLACEHOLDER
     assert messages[0].content[1].image_url.url == BASE64_IMAGE
 
 
@@ -716,3 +749,227 @@ def test_real_sqlite_keeps_raw_image_events_and_cleans_projection(tmp_path):
         pytest.skip("需要 AstrBot 4.30 的 save_agent_history 事件历史入口")
 
     run(run_real_sqlite_image_history(api, tmp_path))
+
+
+class DummyCaptionProvider:
+    def __init__(self, result="摘要", *, results=None, error=None, delay=0, delay_for=""):
+        self.result, self.results, self.error = result, results or {}, error
+        self.delay, self.delay_for, self.calls = delay, delay_for, []
+
+    async def text_chat(self, *, prompt, image_urls, **kwargs):
+        self.calls.append({"prompt": prompt, "image_urls": list(image_urls), **kwargs})
+        if self.delay and (not self.delay_for or self.delay_for == image_urls[0]):
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(completion_text=self.results.get(image_urls[0], self.result))
+
+
+def caption_context(provider, prompt="自定义提示词", global_prompt=None):
+    def get_config(umo=None):
+        selected = global_prompt if umo is None else prompt
+        return {"provider_settings": {"image_caption_prompt": selected} if selected else {}}
+
+    return SimpleNamespace(
+        get_config=get_config, get_provider_by_id=lambda _: provider
+    )
+
+
+def caption_event():
+    event = SimpleNamespace(
+        unified_msg_origin="qq:GroupMessage:caption", platform_name="aiocqhttp",
+        stopped=False, get_extra=lambda *_: None,
+    )
+    event.get_platform_name = lambda: "aiocqhttp"
+    event.is_stopped = lambda: event.stopped
+    return event
+
+
+def make_caption_request(contexts=None):
+    return SimpleNamespace(
+        contexts=list(contexts or []), conversation=None, prompt="看看这些图",
+        system_prompt="", image_urls=[], extra_user_content_parts=[],
+    )
+
+
+def start_caption(module, context, event, request, *, image_caption=None):
+    module.configure_caption(True)
+    config = {
+        "optimize_image_history_context": True,
+        "image_history_caption_enabled": True,
+        "image_history_caption_provider_id": "vision",
+    }
+    assert module.start_caption(
+        context=context, event=event, req=request,
+        config=config, image_caption=image_caption,
+    )
+    return request._astrna_image_history_caption_pending
+
+
+async def save_new_caption_history(astrbot_agent_history, request, messages):
+    await astrbot_agent_history.session.save_agent_history(
+        req=request,
+        llm_response=SimpleNamespace(role="assistant"),
+        all_messages=messages,
+        runner_stats=object(),
+        commit=object(),
+    )
+    return DummyAgentHistorySaver.calls[-1]["all_messages"]
+
+
+def test_mixed_images_write_summary_before_and_after_compression(
+    astrbot_agent_history, monkeypatch
+):
+    async def scenario():
+        from astrna.modules.image_caption import ImageCaptionModule
+
+        provider = DummyCaptionProvider("猫和狗")
+        request = make_caption_request([{"role": "assistant", "content": "旧回复"}])
+        quote_url = "data:image/png;base64," + "q" * 64
+        temporary_url = "data:image/png;base64," + "t" * 64
+        request.extra_user_content_parts = [
+            ImageURLPart(quote_url), ImageURLPart(temporary_url, no_save=True)
+        ]
+        request.image_urls = [BASE64_IMAGE]
+        enhancer = ImageCaptionModule(logger=DummyLogger())
+
+        async def quoted_text(event, *, cfg=None):
+            return "引用文字"
+
+        monkeypatch.setattr(enhancer, "collect_quoted_text", quoted_text)
+        module = ImageHistoryContextModule(logger=DummyLogger())
+        module.install()
+        pending = start_caption(
+            module, caption_context(provider, prompt=None, global_prompt="全局提示词"),
+            caption_event(), request, image_caption=enhancer,
+        )
+        await pending.task
+        initial = Message("user", [
+            TextPart("看图"), ImageURLPart(quote_url), ImageURLPart(BASE64_IMAGE),
+            ImageURLPart(temporary_url, no_save=True),
+        ])
+        tool_image = Message("user", [ImageURLPart(BASE64_IMAGE)])
+        tool_image._turn_continuation = True
+
+        saved = await save_new_caption_history(astrbot_agent_history, request, [
+            Message("user", [TextPart(IMAGE_HISTORY_PLACEHOLDER)]),
+            Message("user", "历史摘要"), Message("assistant", "收到"),
+            initial, tool_image, Message("assistant", "回答"),
+        ])
+        summary = saved[3].content[-1].text
+        assert provider.calls[0]["image_urls"] == [quote_url, BASE64_IMAGE]
+        assert provider.calls[0]["prompt"].startswith("全局提示词")
+        assert "用户当前问题：看看这些图" in provider.calls[0]["prompt"]
+        assert "被引用消息文本：引用文字" in provider.calls[0]["prompt"]
+        assert "session_id" not in provider.calls[0]
+        assert "图 1（引用图）" in summary and "图 2（图片）" in summary
+        assert "猫和狗" in summary
+        assert saved[3].content[3]._no_save is True
+        assert len(saved[0].content) == 1
+        assert all("本轮图片转述" not in getattr(part, "text", "") for part in saved[4].content)
+        module.terminate()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    "case", ["success", "stop", "error", "empty", "save_timeout", "task_timeout"]
+)
+def test_caption_concurrency_and_failure_fallback(
+    astrbot_agent_history, monkeypatch, case
+):
+    async def scenario():
+        monkeypatch.setattr(image_history_context, "IMAGE_HISTORY_CAPTION_SAVE_WAIT", 0.02)
+        if case == "task_timeout":
+            monkeypatch.setattr(image_history_context, "IMAGE_HISTORY_CAPTION_TASK_TIMEOUT", 0.01)
+        pair = case in {"success", "stop"}
+        provider = DummyCaptionProvider(
+            "" if case == "empty" else "不会写入",
+            results={"a.jpg": "甲图", "b.jpg": "乙图"},
+            error=RuntimeError("不支持图片") if case == "error" else None,
+            delay=1 if case in {"stop", "save_timeout", "task_timeout"} else 0,
+            delay_for="a.jpg" if pair else "",
+        )
+        module = ImageHistoryContextModule(logger=DummyLogger())
+        module.install()
+        requests = [make_caption_request() for _ in range(2 if pair else 1)]
+        events = [caption_event() for _ in requests]
+        images = ("a.jpg", "b.jpg") if pair else [BASE64_IMAGE]
+        for request, event, image in zip(requests, events, images, strict=True):
+            request.image_urls = [image]
+            start_caption(module, caption_context(provider), event, request)
+        if case == "stop":
+            events[0].stopped = True
+            stopped_result = await asyncio.wait_for(
+                requests[0]._astrna_image_history_caption_pending.task,
+                timeout=1.0,
+            )
+            assert stopped_result == ""
+        if pair:
+            await requests[1]._astrna_image_history_caption_pending.task
+        if case in {"success", "error", "empty", "task_timeout"}:
+            await requests[0]._astrna_image_history_caption_pending.task
+
+        saved = []
+        for request in reversed(requests):
+            saved.append(await save_new_caption_history(
+                astrbot_agent_history, request, [Message("user", [ImageURLPart(BASE64_IMAGE)])]
+            ))
+        if pair:
+            assert "乙图" in saved[0][0].content[-1].text
+            assert "甲图" not in saved[0][0].content[-1].text
+            assert not requests[1]._astrna_image_history_caption_pending.task.cancelled()
+            if case == "stop":
+                assert saved[1][0].content[0].text == IMAGE_HISTORY_PLACEHOLDER
+                await asyncio.sleep(0)
+                assert requests[0]._astrna_image_history_caption_pending.task.done()
+            else:
+                assert "甲图" in saved[1][0].content[-1].text
+                assert "乙图" not in saved[1][0].content[-1].text
+        else:
+            assert saved[0][0].content[0].text == IMAGE_HISTORY_PLACEHOLDER
+            assert len(saved[0][0].content) == 1
+        if case == "save_timeout":
+            saved_again = await save_new_caption_history(
+                astrbot_agent_history, requests[0], [Message("user", [ImageURLPart(BASE64_IMAGE)])]
+            )
+            assert saved_again[0].content[0].text == IMAGE_HISTORY_PLACEHOLDER
+        module.terminate()
+
+    run(scenario())
+
+
+def test_runtime_caption_chain_and_lifecycle(fakes, astrbot_agent_history):
+    async def scenario():
+        runtime = fakes.build_runtime({
+            "optimize_image_history_context": True,
+            "image_history_caption_enabled": True,
+            "optimize_long_reply_context": True,
+        })
+        runtime.context = caption_context(DummyCaptionProvider(delay=1))
+
+        def start_one():
+            req = make_caption_request()
+            req.image_urls = [BASE64_IMAGE]
+            return start_caption(runtime.image_history_context, runtime.context, caption_event(), req)
+
+        pending = start_one()
+        runtime._rebuild_history_save_chain(
+            image_history_enabled=True, tool_history_enabled=False,
+            long_reply_enabled=True, group_concurrency_enabled=False,
+        )
+        assert not pending.task.done()
+        runtime.update_dashboard_switch("optimize_image_history_context", False)
+        await asyncio.sleep(0)
+        assert pending.task.cancelled()
+        runtime.update_dashboard_switch("optimize_image_history_context", True)
+        current = astrbot_agent_history.history.save_agent_history
+        assert getattr(current, "_astrna_long_reply_context_patch", False)
+        inner = getattr(current, "_astrna_wrapped_original", None)
+        assert getattr(inner, "_astrna_image_history_context_patch", False)
+
+        pending = start_one()
+        await runtime.terminate()
+        assert pending.task.cancelled()
+
+    run(scenario())

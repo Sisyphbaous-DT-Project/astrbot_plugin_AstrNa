@@ -33,6 +33,8 @@ EXPECTED_SETTING_ORDER = [
     "birthday_info_display",
     "forward_node_max_length",
     "forward_node_hard_limit",
+    "image_history_caption_enabled",
+    "image_history_caption_provider_id",
     "group_chat_context_compress_provider_id",
     "output_length_limit_whitelist_umos",
     "output_length_limit_max_chars",
@@ -58,6 +60,7 @@ EXPECTED_SETTING_ORDER = [
 EXPECTED_PARENTS = {
     "optimize_identity_metadata": 4,
     "optimize_forward_nodes": 2,
+    "optimize_image_history_context": 2,
     "optimize_group_chat_context": 1,
     "output_length_limit_enabled": 4,
     "hide_tool_call_preamble": 3,
@@ -77,6 +80,8 @@ EXPECTED_ANIMATIONS = {
     "birthday_info_display": "identity-birthday",
     "forward_node_max_length": "forward-target-length",
     "forward_node_hard_limit": "forward-hard-limit",
+    "image_history_caption_enabled": "image-history-caption-toggle",
+    "image_history_caption_provider_id": "image-history-caption-provider",
     "group_chat_context_compress_provider_id": "groupctx-model",
     "output_length_limit_whitelist_umos": "output-whitelist",
     "output_length_limit_max_chars": "output-max-chars",
@@ -270,6 +275,11 @@ def test_build_feature_settings_shapes_and_dependency():
     assert only["dependency"]["reason"]
     assert only["dependency"]["inactive"] is True
     assert only["state"]["value"] is True
+
+    caption_provider = build_feature_settings(
+        config, "optimize_image_history_context", None
+    )[1]
+    assert caption_provider["dependency"]["blocked"] is True
 
     wake = {s["key"]: s for s in build_feature_settings(
         config, "disable_group_at_bot_wake"
