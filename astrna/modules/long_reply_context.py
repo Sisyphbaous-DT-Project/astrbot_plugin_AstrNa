@@ -325,8 +325,12 @@ class LongReplyContextModule:
                     key, pending = active_module._find_pending_for_request(req, writer)
                     # 保存及内层投影均已完成，包括规范化导致的稳定 ID 替换。
                     active_module._remember_deferred_history(writer, req, pending)
+                    settle_task = None
                     if pending and active_module._finish_delivery(pending):
+                        settle_task = pending.pop("_settle_task", None)
                         active_module._pending.pop(key, None)
+                    if settle_task is not None:
+                        await settle_task
             return saved
 
         astrna_save_agent_history._astrna_long_reply_context_patch = True
@@ -475,14 +479,17 @@ class LongReplyContextModule:
                     restore_send()
 
                 if active_module is not None:
+                    settle_task = None
                     try:
-                        active_module.record_send_result(event, send_tracker)
+                        settle_task = active_module.record_send_result(event, send_tracker)
                     except Exception as exc:  # noqa: BLE001
                         active_module._log(
                             "warning",
                             "AstrNa 记录超长回复发送状态失败: %s",
                             exc,
                         )
+                    if settle_task is not None:
+                        await settle_task
                 return result
 
             astrna_respond_process._astrna_long_reply_context_patch = True
@@ -706,17 +713,19 @@ class LongReplyContextModule:
         event_id = sanitize_key_part(pending.get("event_id"))
         return f"{cid}#{event_id}" if cid and event_id else ""
 
-    def _schedule_deferred_settlement(self, pending: dict[str, Any]) -> None:
+    def _schedule_deferred_settlement(
+        self, pending: dict[str, Any]
+    ) -> asyncio.Task[Any] | None:
         final_text = str(pending.get("final_text") or "")
         if not final_text:
-            return
+            return None
         if not (pending.get("send_succeeded") and not pending.get("send_failed")):
-            return
+            return None
         cid = sanitize_key_part(pending.get("conversation_id"))
         identity = self._deferred_history_key(cid, pending)
         deferred = self._deferred_history.get(identity)
         if not deferred:
-            return
+            return None
         try:
             task = asyncio.create_task(
                 self._settle_history(
@@ -727,9 +736,10 @@ class LongReplyContextModule:
                 )
             )
         except RuntimeError:
-            return
+            return None
         self._settle_tasks.add(task)
         task.add_done_callback(self._settle_tasks.discard)
+        return task
 
     async def _settle_history(
         self,
@@ -749,8 +759,15 @@ class LongReplyContextModule:
             try:
                 snapshot = await store.read(cid)
                 entries = list(getattr(snapshot, "entries", []))
-                if not any(entry.get("id") == assistant_id for entry in entries):
+                target_entry = next(
+                    (entry for entry in entries if entry.get("id") == assistant_id),
+                    None,
+                )
+                if target_entry is None:
                     # 消息已被 reset、删除或压缩移除，不再追加回来。
+                    return
+                if message_content_equal(target_entry.get("message"), text):
+                    # 权威历史正文已与目标一致，跳过无变化重写，避免推进会话版本。
                     return
                 merged: list[dict] = []
                 for entry in entries:
@@ -807,15 +824,15 @@ class LongReplyContextModule:
             ):
                 return False
         if pending.get("final_text") and pending["send_succeeded"] and not pending.get("send_failed"):
-            self._schedule_deferred_settlement(pending)
+            pending["_settle_task"] = self._schedule_deferred_settlement(pending)
         else:
             self._deferred_history.pop(identity, None)
         return True
 
-    def record_send_result(self, event: Any, tracker: SendTracker) -> None:
+    def record_send_result(self, event: Any, tracker: SendTracker) -> asyncio.Task[Any] | None:
         pending_key, pending = self._find_pending_for_event(event)
         if not pending_key or pending is None:
-            return
+            return None
         recovered_failures = sanitize_non_negative_int(
             get_event_extra(event, "_astrna_forward_retry_recovered_failures", 0),
         )
@@ -831,7 +848,10 @@ class LongReplyContextModule:
         self._pending[pending_key] = pending
         self._pending.move_to_end(pending_key)
         if self._finish_delivery(pending):
+            settle_task = pending.pop("_settle_task", None)
             self._pending.pop(pending_key, None)
+            return settle_task
+        return None
 
     async def append_group_context_record(
         self,

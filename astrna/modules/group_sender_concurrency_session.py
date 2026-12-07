@@ -467,6 +467,30 @@ async def _was_reset(store: Any, cid: str, after: int, until: int) -> bool:
     return False
 
 
+def _is_in_place_assistant_text_amendment(old_entry: Any, new_entry: Any) -> bool:
+    """判断两条历史记录是否仅为同一条无工具调用的 assistant 正文原地修正。"""
+    if not isinstance(old_entry, dict) or not isinstance(new_entry, dict):
+        return False
+    entry_id = old_entry.get("id")
+    if not entry_id or entry_id != new_entry.get("id"):
+        return False
+    if {k: v for k, v in old_entry.items() if k != "message"} != {
+        k: v for k, v in new_entry.items() if k != "message"
+    }:
+        return False
+    old_msg = old_entry.get("message")
+    new_msg = new_entry.get("message")
+    if not isinstance(old_msg, dict) or not isinstance(new_msg, dict):
+        return False
+    if old_msg.get("role") != "assistant" or new_msg.get("role") != "assistant":
+        return False
+    if old_msg.get("tool_calls") or new_msg.get("tool_calls"):
+        return False
+    return {k: v for k, v in old_msg.items() if k != "content"} == {
+        k: v for k, v in new_msg.items() if k != "content"
+    }
+
+
 class _ScopedSubAgentStore:
     """只向一次原生 delivery 暴露同一调用者的结果，保存仍写完整记录。"""
 
@@ -1162,11 +1186,12 @@ class GroupSenderConcurrencySessionModule:
         cid: str,
         prepared: Any,
     ) -> Any | None:
-        """准备请求期间仅允许纯追加的并发前进。
+        """准备请求期间允许纯追加或同 ID 的无害正文定点修正。
 
         图片、引用或 hook 准备可能在新旧快照之间等待；另一条 lane 若只追加
-        了消息，可以保留原请求快照继续。reset、压缩或删除改变了权威前缀时必须
-        失败，不能拿旧上下文覆盖新历史。
+        了消息，或长回复模块仅原地修正了已有 assistant 文本，可以保留原请求
+        快照继续。reset、压缩或删除改变了权威前缀结构时必须失败，不能拿旧
+        上下文覆盖新历史。
         """
         db = getattr(manager, "db", None)
         store = getattr(db, "conversation_store", None)
@@ -1189,10 +1214,18 @@ class GroupSenderConcurrencySessionModule:
             return None
         prepared_entries = list(getattr(prepared, "entries", []))
         current_entries = list(getattr(current, "entries", []))
-        if len(current_entries) <= len(prepared_entries):
+        if len(current_entries) < len(prepared_entries):
             return None
-        if (current_entries[:len(prepared_entries)] != prepared_entries
-                or await _was_reset(store, cid, prepared.revision.head_seq, current.context_seq)):
+        if await _was_reset(store, cid, prepared.revision.head_seq, current.context_seq):
+            return None
+        changed = len(current_entries) > len(prepared_entries)
+        for old_entry, new_entry in zip(prepared_entries, current_entries):
+            if old_entry == new_entry:
+                continue
+            if not _is_in_place_assistant_text_amendment(old_entry, new_entry):
+                return None
+            changed = True
+        if not changed:
             return None
         return current
 

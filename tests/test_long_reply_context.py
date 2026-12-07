@@ -1608,3 +1608,87 @@ def test_real_deferred_settlement_preserves_other_final_and_reset(tmp_path):
             await db.engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_real_deferred_settlement_skips_unchanged_and_allows_prepare_conflict(tmp_path):
+    import importlib.util
+
+    if importlib.util.find_spec("astrbot.core.astr_agent_runtime") is None:
+        pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    from astrna.modules.group_sender_concurrency_session import (
+        GroupSenderConcurrencySessionModule,
+    )
+
+    async def scenario():
+        db = SQLiteDatabase(str(tmp_path / "long-reply-conflict.db"))
+        await db.initialize()
+        try:
+            store = db.conversation_store
+            umo = "aiocqhttp:FriendMessage:u1"
+            conv = await store.create(umo=umo, platform_id="aiocqhttp")
+            cid = conv.conversation_id
+            writer = ConversationEventWriter(store, await store.read(cid))
+            await writer.start_turn({"kind": "agent"}, event_id="turn-1")
+            await writer.consume(
+                SimpleNamespace(
+                    type="message.appended",
+                    data={
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "ORIGINAL-TEXT"}],
+                        }
+                    },
+                    event_id="assistant-1",
+                )
+            )
+            await writer.finish_turn("completed")
+
+            module = LongReplyContextModule(logger=DummyLogger())
+            before = await store.read(cid)
+            module._deferred_history[f"{cid}#same"] = {
+                "cid": cid,
+                "assistant_id": "assistant-1",
+                "umo": umo,
+                "store": store,
+            }
+            await module._settle_history(
+                f"{cid}#same", cid, "assistant-1", "ORIGINAL-TEXT"
+            )
+            after_same = await store.read(cid)
+            assert after_same.revision.leaf_event_id == before.revision.leaf_event_id
+
+            prepared = await store.read(cid)
+            module._deferred_history[f"{cid}#changed"] = {
+                "cid": cid,
+                "assistant_id": "assistant-1",
+                "umo": umo,
+                "store": store,
+            }
+            await module._settle_history(
+                f"{cid}#changed", cid, "assistant-1", "AMENDED-FULL-TEXT"
+            )
+
+            manager = ConversationManager(db)
+            gsc_module = GroupSenderConcurrencySessionModule(logger=DummyLogger())
+            refreshed = await gsc_module.refresh_additive_snapshot(
+                manager, cid, prepared
+            )
+            assert refreshed is not None
+            assert (
+                refreshed.entries[0]["message"]["content"][0]["text"]
+                == "AMENDED-FULL-TEXT"
+            )
+
+            await manager.update_conversation(umo, cid, history=[])
+            assert (
+                await gsc_module.refresh_additive_snapshot(manager, cid, prepared)
+                is None
+            )
+        finally:
+            await db.engine.dispose()
+
+    asyncio.run(scenario())
