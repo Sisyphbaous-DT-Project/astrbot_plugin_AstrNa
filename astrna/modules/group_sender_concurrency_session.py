@@ -36,7 +36,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..utils import host_compat
-from .group_sender_concurrency import is_proactive_or_synthetic_event
 from ..utils.patching import (
     is_wrapper_active,
     mark_wrapper_active,
@@ -44,6 +43,9 @@ from ..utils.patching import (
     same_callable,
     unwrap_inactive_wrapper,
 )
+from .group_sender_concurrency import is_proactive_or_synthetic_event
+from .image_history_context import sanitize_contexts as sanitize_image_contexts
+from .tool_history_context import sanitize_contexts as sanitize_tool_contexts
 
 
 _CURRENT_EVENT: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -451,6 +453,7 @@ class _TurnPublishingStore:
             })
         return merged, authored
 
+
 async def _was_reset(store: Any, cid: str, after: int, until: int) -> bool:
     """识别明确的清空/切换分支，即使清空之后已写入新问答。"""
     while after < until:
@@ -459,9 +462,10 @@ async def _was_reset(store: Any, cid: str, after: int, until: int) -> bool:
             break
         for event in page:
             payload = event.payload
-            if payload is None or (not payload.get("turn_id") and (
-                payload.get("reason") == "reset" or payload.get("origin") == "user"
-            )):
+            # 宿主会清空已被替代的插件快照正文，仍需继续查找后面的重置事件。
+            if payload is None or payload.get("turn_id"):
+                continue
+            if payload.get("reason") == "reset" or payload.get("origin") == "user":
                 return True
         after = page[-1].seq
     return False
@@ -1152,9 +1156,7 @@ class GroupSenderConcurrencySessionModule:
                 store = getattr(db, "conversation_store", None)
                 if writer_cls is None or store is None:
                     raise
-                # 不换用最新快照，也不抬高 expected_revision。模型请求仍是
-                # 基于原快照构建的；让 Writer 保留旧基线，由提交代理在保存
-                # 时把期间纯追加的外部回合合并回来，避免本轮压缩删掉它们。
+                # 请求已按原快照构建，保留其基线，提交时再合并其他回合的改动。
                 writer = writer_cls(
                     store,
                     prepared,
@@ -1186,13 +1188,7 @@ class GroupSenderConcurrencySessionModule:
         cid: str,
         prepared: Any,
     ) -> Any | None:
-        """准备请求期间允许纯追加或同 ID 的无害正文定点修正。
-
-        图片、引用或 hook 准备可能在新旧快照之间等待；另一条 lane 若只追加
-        了消息，或长回复模块仅原地修正了已有 assistant 文本，可以保留原请求
-        快照继续。reset、压缩或删除改变了权威前缀结构时必须失败，不能拿旧
-        上下文覆盖新历史。
-        """
+        """请求准备期间只接受追加、同 ID 的助手正文修正和可复现的历史裁剪。"""
         db = getattr(manager, "db", None)
         store = getattr(db, "conversation_store", None)
         if store is None:
@@ -1218,15 +1214,24 @@ class GroupSenderConcurrencySessionModule:
             return None
         if await _was_reset(store, cid, prepared.revision.head_seq, current.context_seq):
             return None
-        changed = len(current_entries) > len(prepared_entries)
-        for old_entry, new_entry in zip(prepared_entries, current_entries):
-            if old_entry == new_entry:
-                continue
-            if not _is_in_place_assistant_text_amendment(old_entry, new_entry):
-                return None
-            changed = True
-        if not changed:
+        if prepared_entries == current_entries:
             return None
+
+        sanitized = None
+        for index, (old, new) in enumerate(zip(prepared_entries, current_entries)):
+            if old == new or _is_in_place_assistant_text_amendment(old, new):
+                continue
+            # 宿主给占位符消息分配新 ID，只有按请求期规则裁剪后的完整消息才可接受。
+            if sanitized is None:
+                messages = [entry["message"] for entry in prepared_entries]
+                sanitized, _ = sanitize_image_contexts(messages)
+                sanitized, _ = sanitize_tool_contexts(sanitized)
+                old_ids = {entry["id"] for entry in prepared_entries}
+                new_ids = {entry["id"] for entry in current_entries}
+            if new["id"] in old_ids or old["id"] in new_ids:
+                return None
+            if sanitized[index] == old["message"] or new["message"] != sanitized[index]:
+                return None
         return current
 
     def wrap_writer(self, writer: Any, *, buffered: bool = True) -> Any:

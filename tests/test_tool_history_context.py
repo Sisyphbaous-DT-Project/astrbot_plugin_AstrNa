@@ -1502,6 +1502,29 @@ async def run_real_sqlite_tool_history(api, tmp_path):
             )
             assert saved is True
             await writer.finish_turn("completed")
+
+            snapshot = await db.conversation_store.read(cid)
+            temporary_context = {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "继续"},
+                    {"type": "text", "text": "本轮临时提示", "_no_save": True},
+                ],
+            }
+            next_writer = api.ConversationEventWriter(db.conversation_store, snapshot)
+            request = api.ProviderRequest(
+                conversation=api.Conversation(platform_id="qq", user_id=umo, cid=cid),
+                contexts=[*snapshot.messages, temporary_context],
+            )
+            observer = api.history.ConversationHistoryObserver(next_writer, request)
+            observer("unknown")
+            module.sanitize_request(request)
+            observer("plugin")
+            await next_writer.start_turn({"kind": "agent", "umo": umo})
+            follow_up = {"role": "user", "content": "继续"}
+            await next_writer.save_history([*request.contexts, follow_up])
+            await next_writer.finish_turn("completed")
+            assert request.contexts[2]["content"] == TOOL_HISTORY_PLACEHOLDER
         finally:
             module.terminate()
 
@@ -1510,13 +1533,15 @@ async def run_real_sqlite_tool_history(api, tmp_path):
 
         stored = await db.get_conversation_by_id(cid)
         assert await db.conversation_store.events(cid, event_type="context.rebased") == []
-        assert stored.content[2]["content"] == full_result
-        request = api.ProviderRequest(contexts=stored.content)
-        module.sanitize_request(request)
-        assert request.contexts[2]["content"] == TOOL_HISTORY_PLACEHOLDER
+        assert stored.content == [
+            *snapshot.messages,
+            {"role": "user", "content": [{"type": "text", "text": "继续"}]},
+            follow_up,
+        ]
 
         tool_message = stored.content[2]
         assert tool_message["role"] == "tool"
+        assert tool_message["content"] == full_result
         assert tool_message["tool_call_id"] == "call-a"
         assert stored.content[1]["tool_calls"][0]["id"] == "call-a"
         assert messages[2].content == full_result

@@ -25,6 +25,7 @@ from ..utils.patching import (
     same_callable,
     unwrap_inactive_wrapper,
 )
+from .request_history import RequestHistory
 
 
 IMAGE_HISTORY_PLACEHOLDER = "[历史图片：已省略原始图像，仅保留占位符]"
@@ -100,6 +101,7 @@ class ImageHistoryContextModule:
             module_cls.restore_patch()
 
         if module_cls._agent_history_original is None:
+            RequestHistory.install(module_cls, sanitize_contexts)
             module_cls._agent_history_module = history_module
             module_cls._agent_history_original = original
             original_save_agent_history = original
@@ -215,6 +217,7 @@ class ImageHistoryContextModule:
 
     @classmethod
     def restore_patch(cls) -> None:
+        RequestHistory.uninstall(cls)
         cls._restore_agent_history()
         mark_wrapper_inactive(cls._save_history_wrapper)
         if cls._internal_stage_cls is not None and cls._original_save_to_history is not None:

@@ -660,6 +660,42 @@ def test_real_writer_simultaneous_settlement_keeps_both_turns(tmp_path):
     run(scenario())
 
 
+def test_real_pruned_plugin_snapshot_keeps_pending_turn(tmp_path):
+    if not _has_430_runtime():
+        pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    async def scenario():
+        db = SQLiteDatabase(str(tmp_path / "pruned.db"))
+        await db.initialize()
+        try:
+            store = db.conversation_store
+            conv = await store.create(umo="test:GroupMessage:g", platform_id="test")
+            cid = conv.conversation_id
+            module = gsc.GroupSenderConcurrencySessionModule()
+            slow = await _start_real_turn(store, cid, module, "slow", "A")
+            peer = await _start_real_turn(store, cid, module, "peer", "B")
+            await peer.save_history(
+                [_msg("user", "B-Q"), _msg("assistant", "B-1")], origin="plugin"
+            )
+            await peer.finish_turn("completed")
+            corrected = [_msg("user", "B-Q"), _msg("assistant", "B-2")]
+            await store.append(cid, [], history=corrected, origin="plugin")
+            previous, _ = await store.events(cid, event_type="context.rebased")
+            assert previous.payload is None
+
+            await slow.finish_turn("completed")
+            assert (await store.read(cid)).messages == [
+                *corrected,
+                _msg("user", "A-Q"),
+                _msg("assistant", "A-A"),
+            ]
+        finally:
+            await db.engine.dispose()
+
+    run(scenario())
+
+
 def test_real_lost_ack_retry_preserves_both_turns(tmp_path, monkeypatch):
     if not _has_430_runtime():
         pytest.skip("旧宿主没有事件 Writer")
@@ -1526,6 +1562,63 @@ def test_real_prepare_conflict_retries_only_additive_changes(tmp_path):
                     snapshot=current,
                     expected_revision=current.revision,
                 )
+        finally:
+            module.terminate()
+            await db.engine.dispose()
+
+    run(scenario())
+
+
+def test_real_prepare_accepts_only_exact_history_placeholders(tmp_path):
+    if not _has_430_runtime():
+        pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.db.conversation import ConversationConflictError
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    from astrna.modules.image_history_context import IMAGE_HISTORY_PLACEHOLDER
+    from astrna.modules.tool_history_context import TOOL_HISTORY_PLACEHOLDER
+
+    async def scenario():
+        db = SQLiteDatabase(str(tmp_path / "prepare-placeholders.db"))
+        await db.initialize()
+        module = gsc.GroupSenderConcurrencySessionModule()
+        try:
+            store = db.conversation_store
+            prompt = _msg("user", "Q")
+            image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
+            call = {"role": "assistant", "content": None, "tool_calls": [{"id": "lookup"}]}
+            tool = {"role": "tool", "tool_call_id": "lookup", "content": "raw"}
+            answer = _msg("assistant", "A")
+            conv = await store.create(
+                umo="test:GroupMessage:g",
+                platform_id="test",
+                content=[{**prompt, "content": [*prompt["content"], image]}, call, tool, answer],
+            )
+            cid = conv.conversation_id
+            manager = ConversationManager(db)
+            module.install()
+            prepared = await store.read(cid)
+            placeholder = {"type": "text", "text": IMAGE_HISTORY_PLACEHOLDER}
+            cleaned = [
+                {**prompt, "content": [*prompt["content"], placeholder]},
+                call,
+                {**tool, "content": TOOL_HISTORY_PLACEHOLDER},
+                answer,
+                _msg("user", "OTHER"),
+            ]
+            await store.append(cid, [], history=cleaned, origin="plugin")
+            writer = await manager.create_event_writer(cid, snapshot=prepared)
+            await writer.start_turn({"kind": "agent"})
+            writer.stage_history(cleaned[:-1], origin="plugin")
+            writer.stage_messages([_msg("user", "NEXT")])
+            await writer.finish_turn("completed")
+            assert (await store.read(cid)).messages == [*cleaned, _msg("user", "NEXT")]
+
+            edited = [_msg("user", "EDITED"), *cleaned[1:]]
+            await store.append(cid, [], history=edited, origin="plugin")
+            with pytest.raises(ConversationConflictError):
+                await manager.create_event_writer(cid, snapshot=prepared)
         finally:
             module.terminate()
             await db.engine.dispose()

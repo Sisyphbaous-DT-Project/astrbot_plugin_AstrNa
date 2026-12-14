@@ -21,6 +21,7 @@ from .image_history_context import (
     parse_save_history_call,
     serialize_history_like,
 )
+from .request_history import RequestHistory
 
 
 TOOL_HISTORY_PLACEHOLDER = "[历史工具结果：已省略原始内容，最终结论见后续助手回复]"
@@ -84,6 +85,7 @@ class ToolHistoryContextModule:
             module_cls.restore_patch()
 
         if module_cls._agent_history_original is None:
+            RequestHistory.install(module_cls, sanitize_contexts)
             module_cls._agent_history_module = history_module
             module_cls._agent_history_original = original
             original_save_agent_history = original
@@ -200,6 +202,7 @@ class ToolHistoryContextModule:
 
     @classmethod
     def restore_patch(cls) -> None:
+        RequestHistory.uninstall(cls)
         cls._restore_agent_history()
         mark_wrapper_inactive(cls._save_history_wrapper)
         if cls._internal_stage_cls is not None and cls._original_save_to_history is not None:
