@@ -799,7 +799,11 @@ def test_runtime_tool_history_toggle_rebuilds_long_and_group_outer_wrappers(
     tool_wrapper = getattr(long_wrapper, "_astrna_wrapped_original", None)
     assert getattr(current, "_astrna_group_sender_concurrency_patch", False)
     assert getattr(long_wrapper, "_astrna_long_reply_context_patch", False)
-    assert getattr(tool_wrapper, "_astrna_tool_history_context_patch", False)
+    if runtime.model_history_view.available():
+        assert not getattr(tool_wrapper, "_astrna_tool_history_context_patch", False)
+        assert runtime.tool_history_context._installed
+    else:
+        assert getattr(tool_wrapper, "_astrna_tool_history_context_patch", False)
 
     runtime.config["optimize_tool_history_context"] = False
     run(runtime.sanitize_request(DummyEvent(), fakes.Request([])))

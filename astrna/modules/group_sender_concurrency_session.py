@@ -65,6 +65,7 @@ _MAX_LANES = 512
 _SCOPED_DELIVERY_OWNERS: weakref.WeakSet[Any] = weakref.WeakSet()
 _SUBAGENT_SERVICES: weakref.WeakSet[Any] = weakref.WeakSet()
 _LIVE_WRITERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_USER_CLEAR = contextvars.ContextVar("astrna_gsc430_user_clear", default=None)
 _SUBAGENT_DELIVERY: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
     "astrna_gsc430_subagent_delivery",
     default=None,
@@ -292,6 +293,15 @@ class _TurnPublishingStore:
             return await self._real.append(*args, **kwargs)
         cid = args[0] if args else kwargs.get("conversation_id")
         events = args[1] if len(args) > 1 else kwargs.get("events", [])
+        # 控制台清空空历史时没有 rebase 草稿，保留用户编辑的原生 CAS。
+        if _USER_CLEAR.get() is self and cid == self._writer.cid:
+            async with _turn_commit_lock(self._real, cid):
+                ack = await self._real.append(*args, **kwargs)
+                for live in list(_LIVE_WRITERS):
+                    if (live is not self and live._real is self._real
+                            and live._writer.cid == cid and not live._writer.closed):
+                        live.invalidated = True
+                return ack
         if not isinstance(cid, str) or not isinstance(events, list) or not events:
             return await self._real.append(*args, **kwargs)
 
@@ -459,7 +469,8 @@ async def _was_reset(store: Any, cid: str, after: int, until: int) -> bool:
             break
         for event in page:
             payload = event.payload
-            if payload is None or (not payload.get("turn_id") and (
+            # 回收旧 plugin 快照会保留事件序号但清空正文；继续寻找明确失效证据。
+            if payload is not None and (not payload.get("turn_id") and (
                 payload.get("reason") == "reset" or payload.get("origin") == "user"
             )):
                 return True
@@ -612,6 +623,7 @@ class GroupSenderConcurrencySessionModule:
     _open_session_wrapper: Any = None
     _active_turn_wrapper: Any = None
     _create_writer_wrapper: Any = None
+    _clear_history_patch: tuple[Any, Any, Any] | None = None
     _internal_process_wrapper: Any = None
     _third_party_process_wrapper: Any = None
     _context_send_message_wrapper: Any = None
@@ -720,6 +732,12 @@ class GroupSenderConcurrencySessionModule:
 
     @classmethod
     def restore_patch(cls) -> None:
+        if cls._clear_history_patch is not None:
+            owner, wrapper, original = cls._clear_history_patch
+            mark_wrapper_inactive(wrapper)
+            if same_callable(owner.update_conversation, wrapper):
+                owner.update_conversation = unwrap_inactive_wrapper(original)
+            cls._clear_history_patch = None
         for owner, name, wrapper, original in cls._subagent_turn_patches:
             mark_wrapper_inactive(wrapper)
             if same_callable(getattr(owner, name), wrapper):
@@ -1112,6 +1130,43 @@ class GroupSenderConcurrencySessionModule:
         module_cls = type(self)
         module_cls._conversation_manager_cls = manager_cls
         module_cls._original_create_writer = original
+        original_update = getattr(manager_cls, "update_conversation", None)
+        if callable(original_update):
+            async def clear_history(
+                manager_self: Any, unified_msg_origin: str, *args: Any, **kwargs: Any,
+            ) -> Any:
+                history = kwargs.get("history", args[1] if len(args) > 1 else None)
+                store = getattr(getattr(manager_self, "db", None), "conversation_store", None)
+                if not isinstance(history, list) or store is None or not is_wrapper_active(clear_history):
+                    return await original_update(manager_self, unified_msg_origin, *args, **kwargs)
+                cid = kwargs.get("conversation_id", args[0] if args else None)
+                if not cid:
+                    cid = await manager_self.get_curr_conversation_id(unified_msg_origin)
+                if not cid or not is_wrapper_active(clear_history):
+                    return await original_update(manager_self, unified_msg_origin, *args, **kwargs)
+                async with _turn_commit_lock(store, cid):
+                    before = await store.read(cid) if history else None
+                    if args:
+                        args = (cid, *args[1:])
+                    else:
+                        kwargs["conversation_id"] = cid
+                    result = await original_update(manager_self, unified_msg_origin, *args, **kwargs)
+                    after = await store.read(cid) if history else None
+                    replaced = (
+                        before is not None and after is not None
+                        and after.entries[:len(before.entries)] != before.entries
+                    )
+                    if not history or replaced:
+                        for live in list(_LIVE_WRITERS):
+                            if live._real is not store or live._writer.cid != cid or live._writer.closed:
+                                continue
+                            if not history or live._seen < after.context_seq:
+                                live.invalidated = True
+                    return result
+
+            mark_wrapper_active(clear_history, original_update)
+            manager_cls.update_conversation = clear_history
+            module_cls._clear_history_patch = (manager_cls, clear_history, original_update)
 
         async def astrna_create_event_writer(
             manager_self: Any,
@@ -1240,7 +1295,19 @@ class GroupSenderConcurrencySessionModule:
             ]
         except Exception:  # noqa: BLE001
             writer._astrna_base_entries = []
-        writer.store = _TurnPublishingStore(store, writer)
+        writer.store = proxy = _TurnPublishingStore(store, writer)
+        save = getattr(writer, "save_history", None)
+        if callable(save):
+            async def save_history(history: Any, **kwargs: Any) -> Any:
+                if kwargs.get("origin") != "user" or history != []:
+                    return await save(history, **kwargs)
+                token = _USER_CLEAR.set(proxy)
+                try:
+                    return await save(history, **kwargs)
+                finally:
+                    _USER_CLEAR.reset(token)
+
+            writer.save_history = save_history
         if buffered:
             self._install_buffered_consume(writer)
         return writer

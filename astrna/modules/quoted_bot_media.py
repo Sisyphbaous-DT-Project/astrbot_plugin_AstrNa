@@ -106,19 +106,24 @@ class QuotedBotMediaModule:
         self.kv_store = kv_store
         self.context = context
         self._installed = False
+        self._track_qq = False
         self._generation = object()
         self._qq_official_sent_ids: dict[str, float] = {}
         self._qq_official_ids_loaded = kv_store is None
 
-    def install(self) -> bool:
+    def install(self, *, track_qq: bool = True) -> bool:
         module_cls = type(self)
         was_installed = self._installed and module_cls._active_module is self
-        self._install_qq_official_send_patch()
+        if was_installed and self._track_qq and not track_qq:
+            self.terminate()
+        if track_qq:
+            self._install_qq_official_send_patch()
         self._install_prepare_patch()
         module_cls._active_module = self
         self._installed = True
-        if not was_installed:
+        if track_qq and (not was_installed or not self._track_qq):
             self._log("info", "AstrNa 已启用引用媒体增强。")
+        self._track_qq = track_qq
         return True
 
     def terminate(self) -> None:

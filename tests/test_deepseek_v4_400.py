@@ -165,7 +165,7 @@ def test_rule_switch_can_disable_reasoning_cleanup(fakes):
     assert request.contexts == [message]
 
 
-def test_deepseek_fix_switch_enables_request_cleanup(fakes):
+def test_deepseek_fix_switch_preserves_shared_request_history(fakes):
     runtime = fakes.build_runtime({"fix_deepseek_v4_400": True})
     message = {
         "role": "assistant",
@@ -176,23 +176,35 @@ def test_deepseek_fix_switch_enables_request_cleanup(fakes):
 
     asyncio.run(runtime.sanitize_request(event=fakes.Event(), req=request))
 
-    assert request.contexts == []
+    assert request.contexts == [message]
+
+
+def test_deepseek_cleanup_is_limited_to_its_outbound_payload(fakes, openai_provider_module):
+    module = build_module(fakes)
+    module.install()
+    original = [{"role": "assistant", "content": None, "reasoning_content": "思考"}]
+    empty = {"role": "assistant", "content": None}
+    deepseek_payload = {"model": "deepseek-v4-flash", "messages": [empty, *original]}
+    other_payload = {"model": "gpt-5.2", "messages": list(original)}
+
+    provider = openai_provider_module.ProviderOpenAIOfficial()
+    provider._finally_convert_payload(deepseek_payload)
+    provider._finally_convert_payload(other_payload)
+
+    assert deepseek_payload["messages"] == original
+    assert other_payload["messages"] == original
+    assert original[0]["reasoning_content"] == "思考"
 
 
 def test_sanitize_request_does_not_persist_cleaned_history(fakes):
     runtime = fakes.build_runtime({"fix_deepseek_v4_400": True})
     conversation = fakes.Conversation(cid="conv-1")
-    request = fakes.Request(
-        contexts=[
-            {"role": "user", "content": "你好"},
-            {"role": "assistant", "content": None},
-        ],
-        conversation=conversation,
-    )
+    original = [{"role": "user", "content": "你好"}, {"role": "assistant", "content": None}]
+    request = fakes.Request(contexts=list(original), conversation=conversation)
 
     asyncio.run(runtime.sanitize_request(event=fakes.Event(), req=request))
 
-    assert request.contexts == [{"role": "user", "content": "你好"}]
+    assert request.contexts == original
     assert conversation.history == "[]"
     assert runtime.context.conversation_manager.updated == []
 

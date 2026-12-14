@@ -603,7 +603,7 @@ def test_reply_target_marker_is_saved_before_think_part(internal_module):
     assert original_message.content[0].think == "用户是另一个人"
 
 
-def test_reply_target_marker_is_not_duplicated(internal_module):
+def test_unowned_reply_target_marker_is_preserved(internal_module):
     module = ReplyTargetHistoryModule(logger=DummyLogger(), semantic_enabled=True)
     module.install()
     stage = internal_module.InternalAgentSubStage()
@@ -617,10 +617,10 @@ def test_reply_target_marker_is_not_duplicated(internal_module):
 
     saved_parts = stage.saved[0]["all_messages"][-1].content
     assert len(saved_parts) == 1
-    assert saved_parts[0].text == "已经标记过"
+    assert saved_parts[0].text == marked_text
 
 
-def test_wrong_existing_reply_target_marker_is_replaced(internal_module):
+def test_unverified_existing_reply_target_marker_is_not_replaced(internal_module):
     module = ReplyTargetHistoryModule(logger=DummyLogger(), semantic_enabled=True)
     module.install()
     stage = internal_module.InternalAgentSubStage()
@@ -636,10 +636,10 @@ def test_wrong_existing_reply_target_marker_is_replaced(internal_module):
 
     saved_parts = stage.saved[0]["all_messages"][-1].content
     assert len(saved_parts) == 1
-    assert saved_parts[0].text == "模型输出了旧标签"
+    assert saved_parts[0].text == marked_text
 
 
-def test_llm_response_marker_is_removed_before_completion(runner_module):
+def test_llm_response_marker_text_is_preserved_before_completion(runner_module):
     module = ReplyTargetHistoryModule(logger=DummyLogger(), semantic_enabled=True)
     module.install()
     runner = runner_module.ToolLoopAgentRunner()
@@ -651,10 +651,10 @@ def test_llm_response_marker_is_removed_before_completion(runner_module):
 
     run(runner._complete_with_assistant_response(response))
 
-    assert runner.completed[0].completion_text == "真正要发出的内容"
+    assert runner.completed[0].completion_text == response.completion_text
 
 
-def test_streaming_chunk_marker_is_removed_before_yield(runner_module):
+def test_streaming_chunk_marker_text_is_preserved_before_yield(runner_module):
     module = ReplyTargetHistoryModule(logger=DummyLogger(), semantic_enabled=True)
     module.install()
     runner = runner_module.ToolLoopAgentRunner()
@@ -667,7 +667,7 @@ def test_streaming_chunk_marker_is_removed_before_yield(runner_module):
 
     responses = run(collect_runner_responses(runner))
 
-    assert responses[0].completion_text == "流式内容"
+    assert responses[0].completion_text == runner.responses[0].completion_text
 
 
 def test_streaming_chunk_without_marker_keeps_whitespace(runner_module):
@@ -681,7 +681,7 @@ def test_streaming_chunk_without_marker_keeps_whitespace(runner_module):
     assert responses[0].completion_text == " world\n"
 
 
-def test_result_chain_plain_marker_is_removed_before_completion(runner_module):
+def test_result_chain_plain_marker_text_is_preserved_before_completion(runner_module):
     module = ReplyTargetHistoryModule(logger=DummyLogger(), semantic_enabled=True)
     module.install()
     runner = runner_module.ToolLoopAgentRunner()
@@ -699,10 +699,26 @@ def test_result_chain_plain_marker_is_removed_before_completion(runner_module):
 
     run(runner._complete_with_assistant_response(response))
 
-    assert runner.completed[0].result_chain.chain[0].text == "链路内容"
+    assert runner.completed[0].result_chain.chain[0].text == response.result_chain.chain[0].text
 
 
-def test_request_context_markers_are_stripped_without_mutating_conversation(
+def test_user_supplied_xml_is_not_deleted_from_request_or_history(fakes):
+    text = '<astrna_reply_target>{"scope":"group"}</astrna_reply_target>\n用户自己的正文'
+    conversation = fakes.Conversation(
+        cid="conv-1", history=json.dumps([{"role": "user", "content": text}])
+    )
+    for enabled in (False, True):
+        request = fakes.Request(contexts=[{"role": "user", "content": text}], conversation=conversation)
+        request.prompt = text
+        runtime = fakes.build_runtime({"optimize_reply_target_history": enabled})
+        run(runtime.sanitize_request(fakes.Event(), request))
+        assert request.prompt == text
+        assert request.contexts[0]["content"] == text
+        assert json.loads(conversation.history)[0]["content"] == text
+        run(runtime.terminate())
+
+
+def test_request_context_xml_is_preserved_without_mutating_conversation(
     fakes,
     internal_module,
 ):
@@ -727,16 +743,12 @@ def test_request_context_markers_are_stripped_without_mutating_conversation(
 
     run(runtime.sanitize_request(fakes.Event(), request))
 
-    assert request.contexts == [
-        {"role": "assistant", "content": [{"type": "text", "text": "旧回复"}]}
-    ]
-    assert json.loads(conversation.history) == [
-        {"role": "assistant", "content": [{"type": "text", "text": "旧回复"}]}
-    ]
+    assert request.contexts is None
+    assert json.loads(conversation.history) == old_history
     run(runtime.terminate())
 
 
-def test_request_prompt_and_extra_parts_are_stripped_without_history(fakes):
+def test_request_prompt_and_extra_parts_xml_are_preserved_without_history(fakes):
     runtime = fakes.build_runtime({})
     request = fakes.Request(contexts=None, conversation=None)
     request.prompt = (
@@ -753,10 +765,13 @@ def test_request_prompt_and_extra_parts_are_stripped_without_history(fakes):
 
     run(runtime.sanitize_request(fakes.Event(), request))
 
-    assert request.prompt == "当前问题"
-    assert request.system_prompt == "系统提示"
+    assert request.prompt.startswith("<astrna_reply_target>")
+    assert request.prompt.endswith("当前问题")
+    assert request.system_prompt.startswith("<astrna_quoted_sender>")
+    assert request.system_prompt.endswith("系统提示")
     assert len(request.extra_user_content_parts) == 1
-    assert request.extra_user_content_parts[0].text == "临时内容"
+    assert request.extra_user_content_parts[0].text.startswith("<astrna_quoted_reply_target>")
+    assert request.extra_user_content_parts[0].text.endswith("临时内容")
     run(runtime.terminate())
 
 
@@ -1521,7 +1536,7 @@ def test_430_append_quoted_without_semantic_keeps_only_event(host_430):
     )
 
 
-def test_430_save_history_strips_markers(host_430):
+def test_430_save_history_preserves_unowned_marker_text(host_430):
     module = ReplyTargetHistoryModule(logger=DummyLogger(), semantic_enabled=True)
     module.install()
     messages = [
@@ -1543,9 +1558,8 @@ def test_430_save_history_strips_markers(host_430):
     )
 
     saved = host_430.saved[-1]["all_messages"]
-    assert "astrna_reply_target" not in saved[-1].content
-    assert saved[-1].content == "你好呀"
-    assert saved is not messages
+    assert saved[-1].content == messages[-1].content
+    assert saved is messages
 
 
 def test_430_save_history_indexes_reply_target_with_recorded_event(host_430, fakes):

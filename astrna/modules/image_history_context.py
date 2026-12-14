@@ -4,11 +4,10 @@ import asyncio
 import inspect
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..utils.event_stop import (
-    STOP_AWARE_COMPLETED,
     StopAwareScopeToken,
     StopAwareTaskScope,
     event_requests_stop,
@@ -24,18 +23,31 @@ from ..utils.patching import (
 
 
 IMAGE_HISTORY_PLACEHOLDER = "[历史图片：已省略原始图像，仅保留占位符]"
-IMAGE_HISTORY_CAPTION_SAVE_WAIT = 30.0
-IMAGE_HISTORY_CAPTION_TASK_TIMEOUT = 60.0
+IMAGE_HISTORY_CAPTION_SAVE_WAIT = 60.0
+IMAGE_HISTORY_CAPTION_TASK_TIMEOUT = 90.0
+_CAPTION_POLL_INTERVAL = 0.05
+_CAPTION_MAX_BYTES = 2400
+
+
+def _monotonic() -> float:
+    return asyncio.get_running_loop().time()
 DEFAULT_IMAGE_HISTORY_CAPTION_PROMPT = "Please describe the image using Chinese."
 
 
-@dataclass(frozen=True)
+@dataclass
 class _ImageHistoryCaptionPending:
-    task: asyncio.Task[str]
+    task: asyncio.Task[str] | None
     sources: tuple[str, ...]
     event: Any
     scope_token: StopAwareScopeToken
     generation: object
+    started_at: float
+    total_deadline: float
+    finish_by: float
+    target_message: Any = None
+    completed_at: float | None = None
+    result: str = ""
+    deadline_changed: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class ImageHistoryContextModule:
@@ -106,11 +118,13 @@ class ImageHistoryContextModule:
                     active_module = None
                 if active_module is not None:
                     try:
-                        args, kwargs = await active_module.optimize_save_history_call_async(
+                        updated = await active_module.optimize_save_history_call_async(
                             original_save_agent_history,
                             args,
                             kwargs,
                         )
+                        if module_cls._active_module is active_module:
+                            args, kwargs = updated
                     except Exception as exc:  # noqa: BLE001
                         active_module._log(
                             "warning",
@@ -181,11 +195,17 @@ class ImageHistoryContextModule:
                     active_module = None
                 if active_module is not None:
                     try:
-                        args, kwargs = await active_module.optimize_save_history_call_async(
+                        updated = await active_module.optimize_save_history_call_async(
                             original_save_to_history,
                             args,
                             kwargs,
                         )
+                        event = kwargs.get("event", args[1] if len(args) > 1 else None)
+                        stopped = getattr(event, "is_stopped", None)
+                        if callable(stopped) and stopped():
+                            return None
+                        if module_cls._active_module is active_module:
+                            args, kwargs = updated
                     except Exception as exc:  # noqa: BLE001
                         active_module._log(
                             "warning",
@@ -288,23 +308,29 @@ class ImageHistoryContextModule:
         sources = tuple(source for _, source in images)
         caption_config = read_caption_config(context, event)
         scope_token = self._caption_scope.capture_token()
+        started_at = _monotonic()
+        total_deadline = started_at + IMAGE_HISTORY_CAPTION_TASK_TIMEOUT
         pending = _ImageHistoryCaptionPending(
-            task=asyncio.create_task(
-                self._run_caption_task(
-                    context=context,
-                    event=event,
-                    req=req,
-                    provider_id=provider_id.strip(),
-                    image_urls=image_urls,
-                    caption_config=caption_config,
-                    image_caption=image_caption,
-                    scope_token=scope_token,
-                )
-            ),
+            task=None,
             sources=sources,
             event=event,
             scope_token=scope_token,
             generation=self._caption_generation,
+            started_at=started_at,
+            total_deadline=total_deadline,
+            finish_by=total_deadline,
+        )
+        pending.task = asyncio.create_task(
+            self._run_caption_task(
+                pending,
+                context=context,
+                event=event,
+                req=req,
+                provider_id=provider_id.strip(),
+                image_urls=image_urls,
+                caption_config=caption_config,
+                image_caption=image_caption,
+            )
         )
         setattr(req, "_astrna_image_history_caption_pending", pending)
         self._caption_tasks.add(pending.task)
@@ -313,6 +339,7 @@ class ImageHistoryContextModule:
 
     async def _run_caption_task(
         self,
+        pending: _ImageHistoryCaptionPending,
         *,
         context: Any,
         event: Any,
@@ -321,31 +348,73 @@ class ImageHistoryContextModule:
         image_urls: list[str],
         caption_config: dict[str, Any],
         image_caption: Any,
-        scope_token: StopAwareScopeToken,
     ) -> str:
-        try:
-            result = await self._caption_scope.run(
-                event,
-                lambda: self._request_caption(
-                    context=context,
-                    event=event,
-                    req=req,
-                    provider_id=provider_id,
-                    image_urls=image_urls,
-                    caption_config=caption_config,
-                    image_caption=image_caption,
-                ),
-                timeout=IMAGE_HISTORY_CAPTION_TASK_TIMEOUT,
-                token=scope_token,
+        async def request() -> str:
+            result = await self._request_caption(
+                context=context,
+                event=event,
+                req=req,
+                provider_id=provider_id,
+                image_urls=image_urls,
+                caption_config=caption_config,
+                image_caption=image_caption,
             )
+            pending.result = result
+            pending.completed_at = _monotonic()
+            pending.deadline_changed.set()
+            return result
+
+        operation = asyncio.ensure_future(
+            self._caption_scope.run(event, request, token=pending.scope_token)
+        )
+        try:
+            return await self._wait_caption_operation(pending, operation)
         except asyncio.CancelledError:
+            operation.cancel()
             raise
         except Exception as exc:  # noqa: BLE001
             self._log("warning", "AstrNa 后台图片转述失败，回退原占位符: %s", exc)
             return ""
-        if result.status != STOP_AWARE_COMPLETED:
+
+    async def _wait_caption_operation(
+        self, pending: _ImageHistoryCaptionPending, operation: asyncio.Future[Any],
+    ) -> str:
+        try:
+            while not (
+                event_requests_stop(pending.event)
+                or pending.generation is not self._caption_generation
+            ):
+                if pending.completed_at is not None:
+                    return pending.result if pending.completed_at < pending.finish_by else ""
+                if operation.done():
+                    operation.result()
+                    return ""
+                remaining = pending.finish_by - _monotonic()
+                if remaining <= 0:
+                    return ""
+                pending.deadline_changed.clear()
+                changed = asyncio.create_task(pending.deadline_changed.wait())
+                try:
+                    await asyncio.wait(
+                        (operation, changed),
+                        timeout=min(_CAPTION_POLL_INTERVAL, remaining),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    changed.cancel()
+                    await asyncio.gather(changed, return_exceptions=True)
             return ""
-        return str(result.value or "")
+        finally:
+            if not operation.done():
+                operation.cancel()
+
+    def _shorten_caption_for_save(self, pending: _ImageHistoryCaptionPending) -> None:
+        pending.finish_by = min(
+            pending.finish_by,
+            pending.total_deadline,
+            _monotonic() + IMAGE_HISTORY_CAPTION_SAVE_WAIT,
+        )
+        pending.deadline_changed.set()
 
     async def _request_caption(
         self,
@@ -416,7 +485,30 @@ class ImageHistoryContextModule:
         kwargs: dict[str, Any],
     ) -> tuple[tuple[Any, ...], dict[str, Any]]:
         req = parse_save_history_request(original_method, args, kwargs)
-        summary = await self._wait_for_caption_summary(req)
+        parsed = parse_save_history_call(original_method, args, kwargs)
+        messages = parsed[0] if parsed is not None else None
+        target = find_caption_user_index(messages, req) if isinstance(messages, list) else None
+        try:
+            bound = inspect.signature(original_method).bind_partial(*args, **kwargs)
+            arguments = {**bound.arguments, **kwargs}
+        except (TypeError, ValueError):
+            arguments = kwargs
+        event = arguments.get("event", args[1] if len(args) > 1 else None)
+        response = arguments.get("llm_response", args[3] if len(args) > 3 else None)
+        writer = arguments.get("writer")
+        checkpoint = getattr(event, "get_extra", lambda *_: None)("llm_checkpoint_id")
+        tools = getattr(req, "tool_calls_result", None)
+        can_save = not getattr(writer, "closed", False) and (
+            arguments.get("user_aborted", False)
+            or (getattr(response, "role", None) == "assistant" and (
+                bool(getattr(response, "completion_text", None)) or bool(tools)
+            ))
+            or (getattr(response, "role", None) != "assistant" and (
+                bool(getattr(writer, "turn_id", None)) or bool(checkpoint)
+                or (response is None and bool(tools))
+            ))
+        )
+        summary = await self._wait_for_caption_summary(req, eligible=target is not None and can_save)
         return self.optimize_save_history_call(
             original_method,
             args,
@@ -424,43 +516,46 @@ class ImageHistoryContextModule:
             caption_summary=summary,
         )
 
-    async def _wait_for_caption_summary(self, req: Any) -> str:
+    async def _wait_for_caption_summary(self, req: Any, *, eligible: bool = True) -> str:
         pending = getattr(req, "_astrna_image_history_caption_pending", None)
         if (
             pending is None
+            or pending.task is None
             or not self._caption_enabled
             or pending.generation is not self._caption_generation
         ):
             return ""
-        if event_requests_stop(pending.event):
-            if not pending.task.done():
-                pending.task.cancel()
+        if not eligible or getattr(req, "conversation", None) is None:
+            pending.finish_by = min(pending.finish_by, _monotonic())
+            pending.deadline_changed.set()
             return ""
+        self._shorten_caption_for_save(pending)
         try:
-            result = await self._caption_scope.run(
-                pending.event,
-                lambda: pending.task,
-                timeout=IMAGE_HISTORY_CAPTION_SAVE_WAIT,
-                token=pending.scope_token,
-            )
-        except asyncio.TimeoutError:
-            self._log("debug", "AstrNa 等待后台图片转述超时，使用原占位符。")
-            return ""
+            result = await asyncio.shield(pending.task)
         except asyncio.CancelledError:
-            # 后台任务取消只回退；保存协程自身被取消仍向上传播。
-            if pending.task.cancelled() and not asyncio.current_task().cancelling():
-                return ""
-            raise
-        if result.status != STOP_AWARE_COMPLETED:
+            if asyncio.current_task().cancelling():
+                pending.task.cancel()
+                raise
             return ""
-        caption = str(result.value or "").strip()
+        if (
+            event_requests_stop(pending.event)
+            or pending.generation is not self._caption_generation
+            or pending.completed_at is None
+            or pending.completed_at >= pending.finish_by
+        ):
+            return ""
+        caption = result.strip()
         if not caption:
             return ""
         sources = "、".join(
             f"图 {index}（{source}）"
             for index, source in enumerate(pending.sources, start=1)
         )
-        return f"[本轮图片转述]\n{sources}\n{caption}"
+        summary = f"[本轮图片转述]\n{sources}\n{caption}"
+        encoded = summary.encode("utf-8")
+        if len(encoded) > _CAPTION_MAX_BYTES:
+            return encoded[:_CAPTION_MAX_BYTES - 3].decode("utf-8", errors="ignore") + "…"
+        return summary
 
     def optimize_save_history_call(
         self,
@@ -470,10 +565,9 @@ class ImageHistoryContextModule:
         *,
         caption_summary: str = "",
     ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        """把清理后的副本当作 all_messages 传入原生保存入口。
+        """仅在成功转述时向准确的本轮 user 追加摘要，旧版保留图片占位。
 
-        新旧入口都以 all_messages 表示本轮完整历史：新版 save_agent_history
-        原样保留自己的空回复、临时内容与写入策略，只改它看到的这份副本。
+        新版纯图片精简已经在模型出站副本完成；这里不为此改写整段历史。
         """
 
         parsed = parse_save_history_call(original_method, args, kwargs)
@@ -490,7 +584,10 @@ class ImageHistoryContextModule:
                 all_messages,
                 parse_save_history_request(original_method, args, kwargs),
             )
-        sanitized_messages, changed = sanitize_messages(all_messages)
+        if kwargs.get("writer") is not None:
+            sanitized_messages, changed = all_messages, False
+        else:
+            sanitized_messages, changed = sanitize_messages(all_messages)
         if target_index is not None:
             sanitized_messages, caption_changed = append_caption_summary(
                 sanitized_messages,
@@ -551,7 +648,10 @@ def read_caption_config(context: Any, event: Any) -> dict[str, Any]:
 
 def collect_caption_images(req: Any) -> list[tuple[str, str]]:
     """按宿主组装顺序收集持久图片，临时图片不生成持久摘要。"""
+    from .quoted_bot_media import find_quoted_image_url_indices
+
     images: list[tuple[str, str]] = []
+    quoted_indices = set(find_quoted_image_url_indices(req))
     for part in getattr(req, "extra_user_content_parts", None) or []:
         if isinstance(part, dict):
             part_type = part.get("type")
@@ -564,74 +664,19 @@ def collect_caption_images(req: Any) -> list[tuple[str, str]]:
         url = extract_image_url(image_url)
         if part_type == "image_url" and url and not temporary:
             images.append((url, "引用图"))
-    for url in getattr(req, "image_urls", None) or []:
+    for index, url in enumerate(getattr(req, "image_urls", None) or []):
         if isinstance(url, str) and url:
-            images.append((url, "图片"))
+            images.append((url, "引用图" if index in quoted_indices else "图片"))
     return images
 
 
 def find_caption_user_index(messages: list[Any], req: Any) -> int | None:
-    """在清理前定位本轮带原图的初始用户消息。"""
-    contexts = getattr(req, "contexts", None)
-    if not isinstance(contexts, list):
+    """仅定位宿主组装时已经绑定的本轮用户对象。"""
+    pending = getattr(req, "_astrna_image_history_caption_pending", None)
+    target = getattr(pending, "target_message", None)
+    if target is None or getattr(target, "_no_save", False):
         return None
-
-    def is_initial_image_user(message: Any) -> bool:
-        role = message.get("role") if isinstance(message, dict) else getattr(message, "role", None)
-        temporary = (
-            bool(message.get("_no_save"))
-            if isinstance(message, dict)
-            else bool(getattr(message, "_no_save", False))
-        )
-        content = (
-            message.get("content")
-            if isinstance(message, dict)
-            else getattr(message, "content", None)
-        )
-        return (
-            role == "user"
-            and not temporary
-            and isinstance(content, list)
-            and any(is_base64_image_part(part) for part in content)
-        )
-
-    def is_tool_image_followup(pos: int) -> bool:
-        if pos <= 0:
-            return False
-        prev = messages[pos - 1]
-        prev_role = prev.get("role") if isinstance(prev, dict) else getattr(prev, "role", None)
-        return prev_role == "tool"
-
-    # 4.30 的续轮标记可排除工具图片和追问；压缩后当前轮仍保留在末尾。
-    if any(
-        hasattr(message, "_turn_continuation")
-        or (isinstance(message, dict) and "_turn_continuation" in message)
-        for message in messages
-    ):
-        for index in range(len(messages) - 1, -1, -1):
-            message = messages[index]
-            continuation = (
-                bool(message.get("_turn_continuation"))
-                if isinstance(message, dict)
-                else bool(getattr(message, "_turn_continuation", False))
-            )
-            if (
-                not continuation
-                and not is_tool_image_followup(index)
-                and is_initial_image_user(message)
-            ):
-                return index
-        return None
-
-    index = len(contexts) + (1 if getattr(req, "system_prompt", "") else 0)
-    if index < len(messages) and is_initial_image_user(messages[index]):
-        return index
-
-    # 旧版裁剪上下文后 req.contexts 仍保留旧长度；排除紧跟 tool 的工具图片，回退找本轮带原图 user。
-    for pos in range(len(messages) - 1, -1, -1):
-        if not is_tool_image_followup(pos) and is_initial_image_user(messages[pos]):
-            return pos
-    return None
+    return next((index for index, message in enumerate(messages) if message is target), None)
 
 
 def append_caption_summary(
@@ -642,6 +687,9 @@ def append_caption_summary(
     """在已确认的初始用户消息下标追加摘要。"""
     message = messages[index]
     content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+    if isinstance(content, str):
+        template = {"type": "text"} if isinstance(message, dict) else content
+        content = [create_text_part_like(template, content)]
     if not isinstance(content, list):
         return messages, False
     template = next(
@@ -813,11 +861,7 @@ def clone_message(message: Any, *, content: Any) -> Any:
         setattr(copied, "content", content)
         return copied
     except Exception:  # noqa: BLE001
-        try:
-            setattr(message, "content", content)
-        except Exception:  # noqa: BLE001
-            pass
-        return message
+        raise TypeError("无法复制 AstrBot 历史消息") from None
 
 
 def parse_history_value(value: Any) -> list[Any] | None:

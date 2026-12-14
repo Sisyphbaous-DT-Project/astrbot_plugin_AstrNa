@@ -735,7 +735,7 @@ def test_missing_image_urls_and_extra_parts_are_created(monkeypatch):
     )
 
 
-def test_image_history_cleanup_does_not_touch_current_quoted_images(fakes, monkeypatch):
+def test_image_history_view_does_not_touch_current_quoted_images(fakes, monkeypatch):
     from astrna.modules import quoted_image_input
 
     monkeypatch.setattr(quoted_image_input, "extract_quoted_message_images", fake_extract)
@@ -765,11 +765,15 @@ def test_image_history_cleanup_does_not_touch_current_quoted_images(fakes, monke
     run(runtime.sanitize_request(DummyEvent([Reply("a")]), req))
 
     assert req.image_urls == ["https://img/a.jpg"]
-    assert req.contexts[0]["content"][1] == {
-        "type": "text",
-        "text": IMAGE_HISTORY_PLACEHOLDER,
-    }
-    assert IMAGE_HISTORY_PLACEHOLDER in conversation.history
+    if runtime.model_history_view.available():
+        assert req.contexts[0]["content"][1]["type"] == "image_url"
+        assert BASE64_IMAGE in req.contexts[0]["content"][1]["image_url"]["url"]
+        assert BASE64_IMAGE in conversation.history
+    else:
+        assert req.contexts[0]["content"][1] == {
+            "type": "text", "text": IMAGE_HISTORY_PLACEHOLDER,
+        }
+        assert IMAGE_HISTORY_PLACEHOLDER in conversation.history
     assert req.extra_user_content_parts[0].text == "其他临时内容"
     assert req.extra_user_content_parts[1].text == QUOTED_IMAGE_INPUT_NOTICE.format(
         count=1,

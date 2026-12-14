@@ -25,6 +25,22 @@ ASTRNA_GROUP_CONTEXT_PENDING_TITLE = "AstrNa 触发后新增群聊消息"
 _EVENT_SCOPE = "_astrna_group_context_handoff_scope"
 _REQUEST_STATE = "_astrna_group_context_handoff_state"
 _COORDINATOR = "_astrna_group_context_handoff_owner_v1"
+_MAX_PENDING_RECORDS = 12
+_MAX_PENDING_RECORD_BYTES = 768
+_MAX_PENDING_TEXT_BYTES = 2304
+
+
+def _limit_bytes(text: str, maximum: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= maximum:
+        return text
+    return encoded[:maximum - 3].decode("utf-8", errors="ignore") + "…"
+
+
+def _remember_record(records: dict[str, tuple[int, str]], key: str, seq: int, text: str) -> None:
+    records.setdefault(key, (seq, text))
+    if len(records) > _MAX_PENDING_RECORDS:
+        del records[min(records, key=lambda item: records[item][0])]
 
 
 class GroupChatContextHandoffModule:
@@ -56,6 +72,7 @@ class GroupChatContextHandoffModule:
         self._generation = 0
         self._sequence = 0
         self._channels: dict[tuple[int, str], ChannelState] = {}
+        self._frozen_channels: weakref.WeakSet[ChannelState] = weakref.WeakSet()
         self._requests: dict[int, RequestState] = {}
         self._request_refs: dict[int, weakref.ReferenceType[Any]] = {}
         self._layers: list[Any] = []
@@ -91,7 +108,7 @@ class GroupChatContextHandoffModule:
         self._generation += 1
         for state in list(self._requests.values()):
             self.discard_request(state)
-        for channel in list(self._channels.values()):
+        for channel in self._live_channels():
             self._invalidate_channel(channel)
         self._channels.clear()
         for wrapper in self._layers:
@@ -108,7 +125,7 @@ class GroupChatContextHandoffModule:
             owner._generation += 1
             for state in list(owner._requests.values()):
                 owner.discard_request(state)
-            for channel in list(owner._channels.values()):
+            for channel in owner._live_channels():
                 owner._invalidate_channel(channel)
             owner._channels.clear()
             for wrapper in owner._layers:
@@ -377,9 +394,10 @@ class GroupChatContextHandoffModule:
         text = self._read_record_text(native, umo, record_id)
         if text is None:
             return
+        text = _limit_bytes(text, _MAX_PENDING_RECORD_BYTES)
         for scope in list(channel.scopes.values()):
             if scope.active and source.seq > scope.seq:
-                scope.new_records.setdefault(record_id, (source.seq, text))
+                _remember_record(scope.new_records, record_id, source.seq, text)
                 for state in list(scope.requests):
                     self._append_record(state, record_id, source.seq, text)
         for state in list(channel.direct_requests):
@@ -390,20 +408,24 @@ class GroupChatContextHandoffModule:
         if not self.request_is_current(state):
             self.discard_request(state)
         elif not state.frozen:
-            state.new_records.setdefault(record_id, (seq, text))
+            _remember_record(state.new_records, record_id, seq, text)
+
+    def _live_channels(self) -> set[ChannelState]:
+        return set(self._channels.values()).union(self._frozen_channels)
 
     def invalidate_session(self, native: Any, umo: str) -> None:
-        channel = self._get_channel(native, umo, create=False)
-        if channel is not None:
-            self._invalidate_channel(channel)
+        for channel in self._live_channels():
+            if channel.group_context_ref() is native and channel.umo == umo:
+                self._invalidate_channel(channel)
 
     def invalidate_platform(self, platform_id: str) -> None:
-        for channel in list(self._channels.values()):
+        for channel in self._live_channels():
             if channel.umo.partition(":")[0] == platform_id:
                 self._invalidate_channel(channel)
 
     def _invalidate_channel(self, channel: ChannelState) -> None:
         channel.active = False
+        self._frozen_channels.discard(channel)
         for scope in list(channel.scopes.values()):
             self._close_scope(scope)
         for state in list(channel.direct_requests):
@@ -536,6 +558,13 @@ class GroupChatContextHandoffModule:
         if not valid or message is None or not records:
             return
         part = _create_temp_text_part(build_pending_records_block(records, identity))
+        from .model_history_view import ModelHistoryViewModule
+
+        if callable(getattr(runner, "_recorded_responses", None)):
+            if ModelHistoryViewModule.can_project(runner):
+                state.frozen_part = part
+                self._frozen_channels.add(state.channel)
+            return
         content = getattr(message, "content", None)
         if isinstance(content, list):
             content.append(part)
@@ -642,6 +671,16 @@ class GroupChatContextHandoffModule:
 
 
 def build_pending_records_block(records: list[str], identity_text: str) -> str:
+    recent = []
+    remaining = _MAX_PENDING_TEXT_BYTES
+    for text in reversed(records[-_MAX_PENDING_RECORDS:]):
+        text = _limit_bytes(text, _MAX_PENDING_RECORD_BYTES)
+        size = len(text.encode("utf-8")) + 1
+        if size > remaining:
+            break
+        recent.append(text)
+        remaining -= size
+    identity_text = _limit_bytes(identity_text, 384)
     return (
         "<system_reminder>\n"
         f"{ASTRNA_GROUP_CONTEXT_PENDING_TITLE}：\n{identity_text}\n\n"
@@ -651,7 +690,7 @@ def build_pending_records_block(records: list[str], identity_text: str) -> str:
         "不要把下面消息的发送者误当成本轮触发者。"
         "如果后续消息更正了此前事实或话题发生变化，请结合后续信息判断。\n"
         "--- BEGIN NEW GROUP MESSAGES ---\n"
-        + "\n".join(records)
+        + "\n".join(reversed(recent))
         + "\n--- END NEW GROUP MESSAGES ---\n</system_reminder>"
     )
 

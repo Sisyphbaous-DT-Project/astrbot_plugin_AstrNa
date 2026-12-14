@@ -5,7 +5,7 @@
 1. 真实 PipelineScheduler.execute 建立早期观察边界，第三方提前请求时触发消息
    尚无原生 record_id；
 2. 压缩等待与原生处理等待期间完成的新增记录，在 Runner 首次构造 provider
-   输入前冻结注入到真实 user Message；
+   输入前冻结，并注入真实锚点对应的模型副本；
 3. 触发消息自身的原生记录晚于主模型请求写入时不重复注入；
 4. 注入片段为临时内容，不进入会话历史，真实 user Message 对象身份不变；
 5. 普通与流式发送、真实 OpenAI payload 序列化均覆盖。
@@ -281,11 +281,17 @@ def restore_real_patches():
             setattr(GroupChatContext, name, original)
 
 
-def build_module(providers=None, provider_id=""):
+def build_module(providers=None, provider_id="", kv_store=None):
+    from astrna.modules.model_history_view import ModelHistoryViewModule
+
+    if callable(getattr(ToolLoopAgentRunner, "_recorded_responses", None)):
+        view = ModelHistoryViewModule(DummyLogger(), lambda: {"optimize_group_chat_context": True})
+        assert view.install()
     return GroupChatContextOptimizerModule(
         context=DummyContext(providers),
         logger=DummyLogger(),
         provider_id=provider_id,
+        kv_store=kv_store,
     )
 
 
@@ -395,7 +401,7 @@ def test_real_handoff_reaches_provider_payload(streaming):
     async def serialize():
         payload, _ = await openai_provider._prepare_chat_payload(
             prompt=None,
-            contexts=list(stage.runner.run_context.messages),
+            contexts=stage.provider.calls[0]["contexts"],
             model="fake",
         )
         return payload
@@ -594,9 +600,7 @@ def test_kv_initial_snapshot_survives_new_record_eviction(preloaded):
                 },
             },
         })
-        module = GroupChatContextOptimizerModule(
-            context=DummyContext(), logger=DummyLogger(), kv_store=store,
-        )
+        module = build_module(kv_store=store)
         module.install()
         if preloaded:
             await module.ensure_persisted_state_loaded()
@@ -653,9 +657,7 @@ def test_direct_snapshot_does_not_include_records_during_kv_wait():
                 return await super().get_kv_data(key, default)
 
         store = GateStore()
-        module = GroupChatContextOptimizerModule(
-            context=DummyContext(), logger=DummyLogger(), kv_store=store,
-        )
+        module = build_module(kv_store=store)
         module.install()
         native = make_group_context()
         scheduler = make_scheduler(native)
@@ -1437,8 +1439,11 @@ def test_empty_output_retry_keeps_first_freeze(streaming):
     asyncio.run(run_case())
 
 
-@pytest.mark.parametrize("skills_like", [False, True])
-def test_tool_rounds_do_not_collect_after_first_send(skills_like):
+@pytest.mark.parametrize("skills_like,invalidate", [(False, False), (True, False), (True, True)])
+def test_tool_rounds_reuse_only_a_valid_frozen_window(skills_like, invalidate):
+    if invalidate and not callable(getattr(ToolLoopAgentRunner, "_recorded_responses", None)):
+        pytest.skip("旧宿主没有群背景出站投影")
+
     async def run_case():
         from astrbot.core.agent.tool import FunctionTool, ToolSet
         from mcp.types import CallToolResult, TextContent
@@ -1448,7 +1453,8 @@ def test_tool_rounds_do_not_collect_after_first_send(skills_like):
         native = make_group_context()
         scheduler = make_scheduler(native)
         event = make_event(text="tool-trigger")
-        module._handoff.observe_event(scheduler, event)
+        if not invalidate:
+            module._handoff.observe_event(scheduler, event)
         tool = FunctionTool(
             name="probe_tool", description="合成测试工具",
             parameters={"type": "object", "properties": {}},
@@ -1463,6 +1469,8 @@ def test_tool_rounds_do_not_collect_after_first_send(skills_like):
                 self._record(kwargs)
                 if len(self.calls) == 1:
                     await execute_record(scheduler, native, make_event(text="tool-after"))
+                    if invalidate:
+                        module._handoff.invalidate_session(native, event.unified_msg_origin)
                     return LLMResponse(
                         role="assistant", completion_text="",
                         tools_call_name=["probe_tool"], tools_call_args=[{}],
@@ -1491,11 +1499,12 @@ def test_tool_rounds_do_not_collect_after_first_send(skills_like):
         async for _ in run_agent(runner):
             pass
         assert len(provider.calls) == (3 if skills_like else 2)
-        for call in provider.calls:
+        for index, call in enumerate(provider.calls):
             payload = json.dumps(call["contexts"], ensure_ascii=False)
-            assert payload.count("tool-before") == 1
+            expected = 1 if index == 0 or not invalidate else 0
+            assert payload.count("tool-before") == expected
             assert "tool-after" not in payload
-            assert payload.count("触发后新增群聊消息") == 1
+            assert payload.count("触发后新增群聊消息") == expected
         module.terminate()
 
     asyncio.run(run_case())

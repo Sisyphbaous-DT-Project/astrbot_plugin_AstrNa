@@ -268,7 +268,7 @@ const FALLBACK_SETTINGS = {
       "image-history-caption-toggle",
       { notes: ["超时或失败会自动退回占位符，不耽误聊天"], state: { value: null } }),
     setting("image_history_caption_provider_id", "provider", "图片历史转述模型",
-      "挑一个已配好的视觉模型在后台把图片转成文字，会自动沿用当前的图片转述提示词。",
+      "挑一个已配好的视觉模型在后台把图片转成文字，会自动沿用当前的图片转述提示词。保存时最多再等他 60 秒，后台总预算 90 秒。",
       "image-history-caption-provider",
       { notes: ["模型看不了图或出错时会自动退回占位符"], options: [], state: { value: "", stale: false } }),
   ],

@@ -1264,6 +1264,48 @@ def test_real_subagent_duplicate_wakeup_does_not_consume_other_batch(module):
     run(scenario())
 
 
+def test_real_recycled_null_does_not_hide_an_explicit_reset(tmp_path):
+    if not _has_430_runtime():
+        pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
+    import sqlite3
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    async def scenario():
+        path = tmp_path / "recycled-null.db"
+        db = SQLiteDatabase(str(path))
+        await db.initialize()
+        try:
+            store = db.conversation_store
+            conv = await store.create(umo="aiocqhttp:GroupMessage:g1", platform_id="aiocqhttp")
+            cid = conv.conversation_id
+            await store.append(cid, [], history=[_msg("user", "SEED")])
+            writer = ConversationEventWriter(store, await store.read(cid))
+            writer.stage_history([_msg("user", "SEED-PLUGIN"), _msg("user", "OLD"), _msg("assistant", "ANSWER")], origin="plugin")
+            await writer.flush()
+            reclaimed = (await store.events(cid, event_type="context.rebased"))[-1]
+            writer.stage_history(
+                [_msg("user", "SEED-PLUGIN"), _msg("user", "OLD")],
+                reason="compaction",
+                origin="system",
+            )
+            await writer.flush()
+            with sqlite3.connect(path) as sql:
+                sql.execute("UPDATE conversation_events SET payload = NULL WHERE seq = ?", (reclaimed.seq,))
+                sql.commit()
+            assert (await store.events(cid, event_type="context.rebased"))[0].payload is None
+
+            # 回收行不是用户清空；继续扫描仍须找到后面的真实 reset。
+            assert await gsc._was_reset(store, cid, 0, reclaimed.seq + 1) is False
+            await store.append(cid, [], history=[])
+            latest = await store.read(cid)
+            assert await gsc._was_reset(store, cid, 0, latest.context_seq + 1) is True
+        finally:
+            await db.engine.dispose()
+
+    run(scenario())
+
+
 def test_real_cancelled_turn_cannot_restore_history_after_reset(tmp_path):
     if not _has_430_runtime():
         pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
@@ -1335,6 +1377,132 @@ def test_real_cancelled_turn_cannot_restore_history_after_reset(tmp_path):
             await writer.finish_turn("cancelled")
             assert (await store.read(cid)).messages == [_msg("user", "AFTER-RESET")]
         finally:
+            await db.engine.dispose()
+
+    run(scenario())
+
+
+def test_empty_reset_clears_a_batch_already_waiting_to_commit(tmp_path, monkeypatch):
+    if not _has_430_runtime():
+        pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    async def scenario():
+        db = SQLiteDatabase(str(tmp_path / "empty-reset.db"))
+        await db.initialize()
+        module = gsc.GroupSenderConcurrencySessionModule(logger=DummyLogger())
+        try:
+            store = db.conversation_store
+            umo = "test:GroupMessage:reset"
+            cid = (await store.create(umo=umo, platform_id="test")).conversation_id
+            manager = ConversationManager(db)
+            assert module.install()
+            writer = ConversationEventWriter(store, await store.read(cid))
+            module.wrap_writer(writer)
+            await writer.start_turn({"kind": "agent"})
+            entered, release, reset_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            append = store.append
+
+            async def delayed_append(*args, **kwargs):
+                if args[1] and any(d["type"] == "message.appended" for d in args[1]):
+                    entered.set()
+                    await release.wait()
+                return await append(*args, **kwargs)
+
+            monkeypatch.setattr(store, "append", delayed_append)
+            saving = asyncio.create_task(writer.save_history([_msg("user", "OBSOLETE")]))
+            await asyncio.wait_for(entered.wait(), 2)
+
+            async def reset():
+                await manager.update_conversation(umo, cid, history=[])
+                reset_done.set()
+
+            clearing = asyncio.create_task(reset())
+            try:
+                await asyncio.wait_for(asyncio.shield(clearing), 0.05)
+            except TimeoutError:
+                pass
+            assert (await store.read(cid)).messages == []
+            release.set()
+            await asyncio.gather(saving, clearing)
+            assert reset_done.is_set()
+            assert (await store.read(cid)).messages == []
+        finally:
+            module.terminate()
+            await db.engine.dispose()
+
+    run(scenario())
+
+
+def test_dashboard_empty_clear_invalidates_in_flight_writer(tmp_path):
+    if not _has_430_runtime():
+        pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.db.sqlite import SQLiteDatabase
+    from astrbot.dashboard.services.conversation_service import ConversationService
+
+    async def scenario():
+        db = SQLiteDatabase(str(tmp_path / "dashboard-clear.db"))
+        await db.initialize()
+        module = gsc.GroupSenderConcurrencySessionModule(logger=DummyLogger())
+        try:
+            store = db.conversation_store
+            umo = "test:GroupMessage:dashboard"
+            cid = (await store.create(umo=umo, platform_id="test")).conversation_id
+            manager = ConversationManager(db)
+            dashboard = ConversationService(db, SimpleNamespace(conversation_manager=manager))
+            assert module.install()
+            old = await manager.create_event_writer(cid, unified_msg_origin=umo)
+            await old.start_turn({"kind": "agent"})
+            assert (await store.read(cid)).messages == []
+            await dashboard.update_history({"user_id": umo, "cid": cid, "history": []})
+            await old.append_message(_msg("assistant", "OBSOLETE"), event_id="obsolete")
+            await old.finish_turn("completed")
+            current = await manager.create_event_writer(cid, unified_msg_origin=umo)
+            await current.start_turn({"kind": "agent"})
+            await current.append_message(_msg("user", "FRESH"), event_id="fresh")
+            await current.finish_turn("completed")
+            assert (await store.read(cid)).messages == [_msg("user", "FRESH")]
+        finally:
+            module.terminate()
+            await db.engine.dispose()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_legacy_history_update_invalidates_only_real_replacement(tmp_path, replace):
+    if not _has_430_runtime():
+        pytest.skip("旧宿主没有 4.30 的 conversation event 运行时")
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    async def scenario():
+        db = SQLiteDatabase(str(tmp_path / "legacy-update.db"))
+        await db.initialize()
+        module = gsc.GroupSenderConcurrencySessionModule(logger=DummyLogger())
+        try:
+            store = db.conversation_store
+            umo = "test:GroupMessage:legacy"
+            cid = (await store.create(umo=umo, platform_id="test")).conversation_id
+            manager = ConversationManager(db)
+            assert module.install()
+            initial = _msg("user", "BEFORE")
+            await manager.update_conversation(umo, cid, history=[initial])
+            writer = ConversationEventWriter(store, await store.read(cid))
+            module.wrap_writer(writer)
+            await writer.start_turn({"kind": "agent"})
+            edited = [_msg("user", "CHANGE")] if replace else [initial, _msg("user", "CHANGE")]
+            await manager.update_conversation(umo, cid, history=edited)
+            await writer.append_message(_msg("assistant", "IN_FLIGHT"), event_id="in-flight")
+            await writer.finish_turn("completed")
+            snapshot = await store.read(cid)
+            assert snapshot.messages == (edited if replace else [*edited, _msg("assistant", "IN_FLIGHT")])
+        finally:
+            module.terminate()
             await db.engine.dispose()
 
     run(scenario())

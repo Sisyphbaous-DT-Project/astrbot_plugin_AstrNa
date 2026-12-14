@@ -55,7 +55,7 @@ class _PatchTarget:
 
 
 class ReplyTargetHistoryModule:
-    """清理旧内部标记，并用临时自然语言提示补充回复指向。"""
+    """识别已有回复指向，并用临时自然语言提示补充当前引用关系。"""
 
     _internal_stage_cls: type | None = None
     _original_save_to_history: Any = None
@@ -251,13 +251,6 @@ class ReplyTargetHistoryModule:
         event = resolve_history_event(event, req)
         copied_messages = list(all_messages or [])
         changed = False
-        for index, message in enumerate(copied_messages):
-            sanitized_message = strip_markers_from_message(message)
-            if sanitized_message is not message:
-                copied_messages[index] = sanitized_message
-                changed = True
-                continue
-
         if self.semantic_enabled and event is not None:
             marker_metadata = build_reply_target_metadata(event)
             if marker_metadata:
@@ -275,71 +268,12 @@ class ReplyTargetHistoryModule:
         return copied_messages if changed else all_messages
 
     def sanitize_request(self, req: Any) -> None:
-        if req is None:
-            return
-
-        contexts = parse_history_value(getattr(req, "contexts", None))
-        if contexts is None:
-            conversation = getattr(req, "conversation", None)
-            contexts = parse_history_value(getattr(conversation, "history", None))
-
-        if contexts is not None:
-            optimized_contexts, changed = strip_markers_from_contexts(contexts)
-            if changed:
-                try:
-                    req.contexts = optimized_contexts
-                except Exception:  # noqa: BLE001
-                    pass
-
-        conversation = getattr(req, "conversation", None)
-        raw_history = getattr(conversation, "history", None)
-        history_contexts = parse_history_value(raw_history)
-        if history_contexts is not None:
-            optimized_history, changed = strip_markers_from_contexts(history_contexts)
-            if changed:
-                try:
-                    conversation.history = serialize_history_like(
-                        raw_history,
-                        optimized_history,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-
-        for attr in ("prompt", "system_prompt"):
-            value = getattr(req, attr, None)
-            if not isinstance(value, str) or not value:
-                continue
-            cleaned = strip_astrna_markers(value)
-            if cleaned == value:
-                continue
-            try:
-                setattr(req, attr, cleaned)
-            except Exception:  # noqa: BLE001
-                pass
-
-        parts = getattr(req, "extra_user_content_parts", None)
-        if isinstance(parts, list):
-            strip_markers_from_extra_parts(parts)
+        # 同名 XML 也可能来自用户正文，外观不足以证明由 AstrNa 写入。
+        # 临时回复指向在引用处理阶段单独附加，无需改写已有历史。
+        return
 
     def sanitize_llm_response(self, llm_response: Any) -> Any:
-        if llm_response is None:
-            return llm_response
-        text = getattr(llm_response, "completion_text", None)
-        chain_changed = self.sanitize_result_chain(llm_response)
-        if not isinstance(text, str) or not text:
-            if chain_changed:
-                self._log("debug", "AstrNa 已移除模型输出中的内部回复历史标记。")
-            return llm_response
-        cleaned = strip_astrna_markers(text)
-        if cleaned == text:
-            if chain_changed:
-                self._log("debug", "AstrNa 已移除模型输出中的内部回复历史标记。")
-            return llm_response
-        try:
-            llm_response.completion_text = cleaned
-        except Exception:  # noqa: BLE001
-            return llm_response
-        self._log("debug", "AstrNa 已移除模型输出中的内部回复历史标记。")
+        # 模型输出中的同名字段没有可靠的插件来源证明，保留实际正文。
         return llm_response
 
     def sanitize_result_chain(self, llm_response: Any) -> bool:

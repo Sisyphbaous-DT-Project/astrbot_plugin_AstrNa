@@ -54,6 +54,13 @@ class ToolHistoryContextModule:
         if self._installed and module_cls._active_module is self:
             return True
 
+        from .model_history_view import ModelHistoryViewModule
+
+        if ModelHistoryViewModule.host_supports_view():
+            module_cls._active_module = self
+            self._installed = True
+            return True
+
         installed = self._install_agent_history()
         if not installed:
             installed = self._install_legacy_history()

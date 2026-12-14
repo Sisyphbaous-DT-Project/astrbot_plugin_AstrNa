@@ -1509,8 +1509,8 @@ async def run_real_sqlite_tool_history(api, tmp_path):
 
         stored = await db.get_conversation_by_id(cid)
         projected = json.dumps(stored.content, ensure_ascii=False)
-        assert full_result not in projected
-        assert TOOL_HISTORY_PLACEHOLDER in projected
+        assert full_result in projected
+        assert TOOL_HISTORY_PLACEHOLDER not in projected
 
         tool_message = stored.content[2]
         assert tool_message["role"] == "tool"

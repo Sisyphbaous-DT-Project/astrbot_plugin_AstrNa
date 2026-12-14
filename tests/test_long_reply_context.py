@@ -15,6 +15,7 @@ from astrna.modules.forward_nodes import ForwardNodesModule
 from astrna.modules.long_reply_context import (
     LongReplyContextModule,
     SendTracker,
+    choose_context_selection,
     extract_plain_text_from_chain,
 )
 from astrna.modules.reply_target_history import ReplyTargetHistoryModule
@@ -536,6 +537,70 @@ def test_extracts_nested_node_plain_text():
     assert extract_plain_text_from_chain(chain) == "第一段第二段"
 
 
+def test_agent_history_without_repair_keeps_original_assistant():
+    module = LongReplyContextModule(logger=DummyLogger())
+    args = ()
+    kwargs = {
+        "req": DummyReq(DummyConversation()),
+        "llm_response": DummyLLMResponse("清理后的正文"),
+        "all_messages": [Message("assistant", "&&emotion&&原始正文")],
+        "writer": SimpleNamespace(store=object()),
+    }
+
+    updated_args, updated_kwargs = run(module.optimize_agent_history_call(args, kwargs))
+
+    assert updated_args == args
+    assert updated_kwargs == kwargs
+    selection = choose_context_selection([Plain("x" * 30)], "x" * 30, "&&a&&" + "x" * 30)
+    assert selection is not None and selection.rewrite_history is False
+
+
+def test_outputpro_partial_delivery_does_not_claim_full_success():
+    module = LongReplyContextModule(logger=DummyLogger())
+    event = DummyEvent()
+    module._pending["pending"] = {
+        "final_text": "完整正文",
+        "event_id": str(id(event)),
+        "unified_msg_origin": event.unified_msg_origin,
+    }
+    event.set_extra("_astrna_long_reply_pending_key", "pending")
+    event.set_extra(
+        "_outputpro_segment_delivery",
+        {"attempted": 2, "succeeded": 1, "failed": 1},
+    )
+    tracker = SendTracker(module._segment_delivery(event))
+    tracker.succeeded = 1
+
+    module.record_send_result(event, tracker)
+
+    pending = module._pending["pending"]
+    assert pending["send_succeeded"] is False
+    assert pending["send_failed"] is True
+
+
+def test_old_save_does_not_replace_assistant_with_partly_delivered_reply(astrbot_modules):
+    module = LongReplyContextModule(logger=DummyLogger())
+    module.install()
+    event = DummyEvent()
+    request = DummyReq(DummyConversation())
+    try:
+        event.set_extra("_astrna_long_reply_pending_key", "pending")
+        module._pending["pending"] = {
+            "event_id": str(id(event)),
+            "unified_msg_origin": event.unified_msg_origin,
+            "final_text": "未送全的正文",
+            "history_rewrite": True,
+            "send_succeeded": False,
+            "send_failed": True,
+        }
+        run(astrbot_modules.internal_cls()._save_to_history(
+            event, request, DummyLLMResponse("末段"), [Message("assistant", "末段")], None,
+        ))
+        assert saved_assistant_content(astrbot_modules) == "末段"
+    finally:
+        module.terminate()
+
+
 def test_forward_node_result_updates_last_assistant_history(astrbot_modules):
     original_text = "原始长文"
     final_text = "第一段第二段"
@@ -770,6 +835,7 @@ def test_multiple_recovered_forward_retry_failures_allow_group_context_record(
     module._pending[pending_key] = {
         "text": "新正文",
         "final_text": "新正文",
+        "history_rewrite": True,
         "append_group_context": True,
         "pipeline_context": context,
         "unified_msg_origin": event.unified_msg_origin,
@@ -780,6 +846,11 @@ def test_multiple_recovered_forward_retry_failures_allow_group_context_record(
     tracker.succeeded = 2
     tracker.failed = 2
 
+    event.set_extra("agent_stop_requested", True)
+    module.record_send_result(event, tracker)
+    assert module._pending[pending_key]["send_failed"]
+    assert not module._pending[pending_key]["send_succeeded"]
+    event.set_extra("agent_stop_requested", False)
     module.record_send_result(event, tracker)
     run(
         astrbot_modules.internal_cls()._save_to_history(
@@ -1408,8 +1479,9 @@ def test_agent_history_reinstall_restores_and_does_not_double_process(monkeypatc
     assert session.save_agent_history is fake_save_agent_history
 
 
-@pytest.mark.parametrize("save_first", [True, False], ids=["journal-replay", "live-reader"])
-def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first):
+@pytest.mark.parametrize("save_first,buffered", [(True, False), (False, False), (True, True)],
+                         ids=["journal-replay", "live-reader", "buffered-forward"])
+def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first, buffered):
     if not gsc.GroupSenderConcurrencySessionModule.probe():
         pytest.skip("旧宿主没有原生回合呈现入口")
     from astrbot.core.agent.conversation_events import ConversationEventWriter
@@ -1420,6 +1492,7 @@ def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first)
     from astrbot.core.agent_output import present_turn
     from astrbot.core.astr_agent_runtime import history
     from astrbot.core.db.sqlite import SQLiteDatabase
+    from astrbot.core.message.components import Node as HostNode
     from astrbot.core.message.components import Plain as HostPlain
     from astrbot.core.message.message_event_result import MessageEventResult, ResultContentType
     from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
@@ -1443,23 +1516,32 @@ def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first)
             module.bind_request_event(event, req)
             event.set_extra("provider_request", req)
             turn = AgentTurn(SimpleNamespace(id=cid, runtime_name="astrbot"), AgentInput(event=event, permissions=AgentPermissions()))
-            # 故意让两个输出同文，且最终保存的正文需规范化并换 ID。
-            model = " MODEL "
+            # 同文多输出：只有单独送达的最终正文允许按原 ID 修正。
+            model = " MODEL-" + "X" * 20000 + " "
             await writer.start_turn({"kind": "agent"})
+            messages = []
+            if buffered:
+                await writer.append_message({"role": "assistant", "content": "EARLIER"}, event_id="earlier")
+                messages.append(HostMessage(role="assistant", content="EARLIER"))
             await writer.append_message({"role": "assistant", "content": model}, event_id="raw-model")
+            messages.append(HostMessage(role="assistant", content=model))
+
             async def save():
                 assert await history.save_agent_history(req=req, llm_response=LLMResponse(role="assistant", completion_text=model),
-                    all_messages=[HostMessage(role="assistant", content=model)], runner_stats=None, commit=None, writer=writer)
+                    all_messages=messages, runner_stats=None, commit=None, writer=writer)
             for identity in ("intermediate", "final"):
                 turn.emit(MessageCompleted(message_id=identity, content=(PlainOutput(text=model),)))
             turn.emit(TurnFinished(result=TurnResult()))
             if save_first:
                 await save()
             count = 0
-            async for chain in present_turn(turn, streaming=False):
+            async for chain in present_turn(turn, streaming=False, buffer_intermediate_messages=buffered):
                 count += 1
                 event.set_result(MessageEventResult(chain=chain.chain, result_content_type=ResultContentType.LLM_RESULT))
-                event.get_result().chain = [HostPlain(text=f"display-{count}")]
+                event.get_result().chain = (
+                    [HostNode(content=[HostPlain(text="EARLIER" + model.strip())])]
+                    if buffered else [HostPlain(text=f"display-{count}")]
+                )
                 await module.optimize_before_respond(event)
                 tracker = SendTracker()
                 tracker.succeeded = 1
@@ -1468,11 +1550,15 @@ def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first)
                     if not save_first:
                         await save()
                     await asyncio.gather(*module._settle_tasks)
-                    assert (await store.read(cid)).messages[-1]["content"] == "MODEL"
+                    assert (await store.read(cid)).messages[-1]["content"] == model
             await asyncio.gather(*module._settle_tasks)
             snap = await store.read(cid)
-            assert count == 2 and snap.entries[-1]["id"] != "raw-model"
-            assert snap.messages[-1]["content"] == "display-2"
+            assert count == (1 if buffered else 2) and snap.entries[-1]["id"] == "raw-model"
+            from astrna.modules.long_reply_context import TRUNCATED_SUFFIX
+            expected = model if buffered else model.strip()[:20000] + TRUNCATED_SUFFIX
+            assert snap.messages[-1]["content"] == expected
+            if buffered:
+                assert snap.messages[0]["content"] == "EARLIER"
         finally:
             module.terminate()
             await db.engine.dispose()

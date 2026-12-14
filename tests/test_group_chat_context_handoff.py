@@ -292,7 +292,7 @@ def test_snapshot_filters_records_completed_after_empty_boundary(handoff_env):
     assert snapshot == ["[旧/07:00:00]:  KV记录1", "[旧/07:01:00]:  KV记录2"]
 
 
-def test_cache_eviction_keeps_all_increments(handoff_env):
+def test_cache_eviction_keeps_recent_increments_within_budget(handoff_env):
     module = build_module()
     module.install()
     group_context = FakeGroupContext(max_cnt=2)
@@ -318,7 +318,7 @@ def test_cache_eviction_keeps_all_increments(handoff_env):
         module.finish_event(event)
 
     assert len(group_context.raw_records[trigger.unified_msg_origin]) == 2
-    assert state.records == expected
+    assert state.records == expected[-12:]
 
 
 def test_same_text_different_ids_kept_and_duplicate_publish_deduped(handoff_env):

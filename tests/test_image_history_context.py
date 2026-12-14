@@ -20,6 +20,19 @@ BASE64_IMAGE = "data:image/jpeg;base64," + "a" * 64
 HTTP_IMAGE = "https://example.com/image.jpg"
 LOCAL_IMAGE = "/tmp/image.jpg"
 
+def test_caption_distinguishes_confirmed_quote_and_ambiguous_source():
+    from astrna.modules.quoted_bot_media import record_confirmed_quoted_image_refs
+
+    extra = {"type": "image_url", "image_url": {"url": "extra.png"}}
+    req = SimpleNamespace(
+        extra_user_content_parts=[extra], image_urls=["direct.png", "quote.png", "shared.png"],
+    )
+    record_confirmed_quoted_image_refs(req, ["quote.png", "shared.png"], ambiguous_refs=["shared.png"])
+    assert image_history_context.collect_caption_images(req) == [
+        ("extra.png", "引用图"), ("direct.png", "图片"), ("quote.png", "引用图"), ("shared.png", "图片"),
+    ]
+
+
 AGENT_HISTORY_MODULE = "astrbot.core.astr_agent_runtime.history"
 AGENT_SESSION_MODULE = "astrbot.core.astr_agent_runtime.session"
 AGENT_RUNTIME_PACKAGE = "astrbot.core.astr_agent_runtime"
@@ -327,14 +340,16 @@ def test_default_runtime_config_keeps_image_history_context_disabled(fakes):
     run(runtime.terminate())
 
 
-def test_runtime_sanitize_request_runs_before_group_context_optimizer(fakes):
+def test_runtime_preserves_shared_history_for_model_view(fakes):
     request = fakes.Request([dirty_message()])
     runtime = fakes.build_runtime({"optimize_image_history_context": True})
 
     run(runtime.sanitize_request(event=fakes.Event(), req=request))
 
-    assert BASE64_IMAGE not in json.dumps(request.contexts, ensure_ascii=False)
-    assert IMAGE_HISTORY_PLACEHOLDER in json.dumps(request.contexts, ensure_ascii=False)
+    if runtime.model_history_view.available():
+        assert BASE64_IMAGE in json.dumps(request.contexts, ensure_ascii=False)
+    else:
+        assert IMAGE_HISTORY_PLACEHOLDER in json.dumps(request.contexts, ensure_ascii=False)
     run(runtime.terminate())
 
 
@@ -351,8 +366,10 @@ def test_image_history_context_can_run_without_group_context_optimizer(fakes):
 
     assert getattr(runtime.group_chat_context_optimizer, "_installed", False) is False
     assert request.extra_user_content_parts == []
-    assert BASE64_IMAGE not in json.dumps(request.contexts, ensure_ascii=False)
-    assert IMAGE_HISTORY_PLACEHOLDER in json.dumps(request.contexts, ensure_ascii=False)
+    if runtime.model_history_view.available():
+        assert BASE64_IMAGE in json.dumps(request.contexts, ensure_ascii=False)
+    else:
+        assert IMAGE_HISTORY_PLACEHOLDER in json.dumps(request.contexts, ensure_ascii=False)
     run(runtime.terminate())
 
 
@@ -396,8 +413,10 @@ def test_save_history_patch_sanitizes_all_messages_before_original_call(
         pending = start_caption(
             module, caption_context(DummyCaptionProvider("旧版摘要")), caption_event(), request
         )
+        pending.target_message = messages[0]
         await pending.task
-        await stage._save_to_history(object(), request, object(), messages, object())
+        response = SimpleNamespace(role="assistant", completion_text="回复")
+        await stage._save_to_history(object(), request, response, messages, object())
 
     try:
         run(save())
@@ -730,8 +749,8 @@ async def run_real_sqlite_image_history(api, tmp_path):
 
         stored = await db.get_conversation_by_id(cid)
         projected = json.dumps(stored.content, ensure_ascii=False)
-        assert BASE64_IMAGE not in projected
-        assert IMAGE_HISTORY_PLACEHOLDER in projected
+        assert BASE64_IMAGE in projected
+        assert IMAGE_HISTORY_PLACEHOLDER not in projected
         assert "临时上下文" not in projected
         assert "临时文本" not in projected
         assert "持久文本" in projected
@@ -787,7 +806,7 @@ def caption_event():
 
 def make_caption_request(contexts=None):
     return SimpleNamespace(
-        contexts=list(contexts or []), conversation=None, prompt="看看这些图",
+        contexts=list(contexts or []), conversation=SimpleNamespace(cid="caption"), prompt="看看这些图",
         system_prompt="", image_urls=[], extra_user_content_parts=[],
     )
 
@@ -809,7 +828,7 @@ def start_caption(module, context, event, request, *, image_caption=None):
 async def save_new_caption_history(astrbot_agent_history, request, messages):
     await astrbot_agent_history.session.save_agent_history(
         req=request,
-        llm_response=SimpleNamespace(role="assistant"),
+        llm_response=SimpleNamespace(role="assistant", completion_text="回答"),
         all_messages=messages,
         runner_stats=object(),
         commit=object(),
@@ -848,6 +867,7 @@ def test_mixed_images_write_summary_before_and_after_compression(
             TextPart("看图"), ImageURLPart(quote_url), ImageURLPart(BASE64_IMAGE),
             ImageURLPart(temporary_url, no_save=True),
         ])
+        pending.target_message = initial
         tool_image = Message("user", [ImageURLPart(BASE64_IMAGE)])
         tool_image._turn_continuation = True
 
@@ -912,9 +932,9 @@ def test_caption_concurrency_and_failure_fallback(
 
         saved = []
         for request in reversed(requests):
-            saved.append(await save_new_caption_history(
-                astrbot_agent_history, request, [Message("user", [ImageURLPart(BASE64_IMAGE)])]
-            ))
+            initial = Message("user", [ImageURLPart(BASE64_IMAGE)])
+            request._astrna_image_history_caption_pending.target_message = initial
+            saved.append(await save_new_caption_history(astrbot_agent_history, request, [initial]))
         if pair:
             assert "乙图" in saved[0][0].content[-1].text
             assert "甲图" not in saved[0][0].content[-1].text
@@ -934,6 +954,70 @@ def test_caption_concurrency_and_failure_fallback(
                 astrbot_agent_history, requests[0], [Message("user", [ImageURLPart(BASE64_IMAGE)])]
             )
             assert saved_again[0].content[0].text == IMAGE_HISTORY_PLACEHOLDER
+        module.terminate()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_missing_bound_caption_target_does_not_use_an_old_image(bound):
+    request = make_caption_request()
+    request._astrna_image_history_caption_pending = SimpleNamespace(
+        target_message=Message("user", [ImageURLPart(BASE64_IMAGE)]) if bound else None,
+    )
+    other_old_image = Message("user", [ImageURLPart(BASE64_IMAGE)])
+
+    assert image_history_context.find_caption_user_index([other_old_image], request) is None
+
+
+@pytest.mark.parametrize(
+    ("save_at", "ready_at", "expected", "deadline"),
+    [(10, 55, "猫", 70), (10, 70, "", 70), (35, 89, "猫", 90)],
+)
+def test_caption_uses_one_save_and_total_deadline(
+    monkeypatch, save_at, ready_at, expected, deadline
+):
+    async def scenario():
+        clock = SimpleNamespace(now=0.0)
+        monkeypatch.setattr(image_history_context, "_monotonic", lambda: clock.now)
+        monkeypatch.setattr(image_history_context, "_CAPTION_POLL_INTERVAL", 0.0)
+        release = asyncio.Event()
+
+        class Provider:
+            async def text_chat(self, **kwargs):
+                await release.wait()
+                return SimpleNamespace(completion_text="猫")
+
+        module = ImageHistoryContextModule(logger=DummyLogger())
+        request = make_caption_request()
+        request.image_urls = [BASE64_IMAGE]
+        pending = start_caption(module, caption_context(Provider()), caption_event(), request)
+        clock.now = save_at
+        waiting = asyncio.create_task(module._wait_for_caption_summary(request))
+        await asyncio.sleep(0)
+        assert pending.finish_by == deadline
+        assert pending.total_deadline == 90
+        clock.now = ready_at
+        release.set()
+        result = await asyncio.wait_for(waiting, timeout=1)
+        assert ("猫" in result) is bool(expected)
+        assert await asyncio.wait_for(pending.task, timeout=1) == expected
+        module.terminate()
+
+    run(scenario())
+
+
+def test_caption_without_save_eligibility_does_not_wait(monkeypatch):
+    async def scenario():
+        module = ImageHistoryContextModule(logger=DummyLogger())
+        request = make_caption_request()
+        request.conversation = None
+        request.image_urls = [BASE64_IMAGE]
+        pending = start_caption(
+            module, caption_context(DummyCaptionProvider(delay=1)), caption_event(), request
+        )
+        assert await module._wait_for_caption_summary(request) == ""
+        assert await asyncio.wait_for(pending.task, timeout=1) == ""
         module.terminate()
 
     run(scenario())

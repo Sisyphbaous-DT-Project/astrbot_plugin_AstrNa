@@ -167,7 +167,7 @@ SETTINGS: tuple[dict[str, Any], ...] = (
         "optimize_image_history_context",
         CONTROL_PROVIDER,
         "图片历史转述模型",
-        "挑一个已配好的视觉模型在后台把图片转成文字，会自动沿用当前的图片转述提示词。",
+        "挑一个已配好的视觉模型在后台把图片转成文字，会自动沿用当前的图片转述提示词。保存时最多再等他 60 秒，后台总预算 90 秒。",
         "image-history-caption-provider",
         notes=("模型看不了图或出错时会自动退回占位符",),
         depends_on="image_history_caption_enabled",

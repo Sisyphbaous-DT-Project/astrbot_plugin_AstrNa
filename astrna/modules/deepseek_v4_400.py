@@ -81,6 +81,15 @@ class DeepSeekV4400Module:
                     active_module = None
                 if active_module is None:
                     return
+                if not should_fix_deepseek_v4_payload(provider_self, payloads):
+                    return
+                messages = payloads.get("messages")
+                if isinstance(messages, list):
+                    empty_rule = EmptyAssistantRule()
+                    payloads["messages"] = [
+                        message for message in messages
+                        if not isinstance(message, dict) or not empty_rule.should_remove(message)
+                    ]
                 active_module.fix_deepseek_v4_reasoning_payload(provider_self, payloads)
 
             astrna_finally_convert_payload._astrna_deepseek_v4_400_patch = True  # type: ignore[attr-defined]

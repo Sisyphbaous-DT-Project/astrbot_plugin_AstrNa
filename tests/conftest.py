@@ -9,6 +9,15 @@ from astrna.modules.identity_metadata import FallbackTextPart
 from astrna.runtime import AstrNaRuntime
 
 
+@pytest.fixture(autouse=True)
+def restore_model_history_view_patch():
+    from astrna.modules.model_history_view import ModelHistoryViewModule
+
+    ModelHistoryViewModule.restore_patch()
+    yield
+    ModelHistoryViewModule.restore_patch()
+
+
 class DummyLogger:
     def __init__(self):
         self.infos = []

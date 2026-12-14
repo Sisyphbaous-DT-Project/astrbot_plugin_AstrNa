@@ -44,6 +44,7 @@ class RequestState:
     runner_ref: weakref.ReferenceType[Any] | None = None
     new_records: dict[str, tuple[int, str]] = field(default_factory=dict)
     task_callbacks: dict[asyncio.Task[Any], Any] = field(default_factory=dict)
+    frozen_part: Any = None
 
     @property
     def umo(self) -> str:

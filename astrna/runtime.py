@@ -28,6 +28,7 @@ from .modules.identity_follow_up import IdentityFollowUpModule
 from .modules.identity_metadata import IdentityMetadataModule
 from .modules.issue_assistant import IssueAssistantModule
 from .modules.long_reply_context import LongReplyContextModule
+from .modules.model_history_view import ModelHistoryViewModule
 from .modules.output_length_limiter import (
     DEFAULT_OUTPUT_LENGTH_LIMIT,
     OutputLengthLimiterModule,
@@ -238,6 +239,10 @@ class AstrNaRuntime:
             kv_store=kv_store,
             request_activity_end_callback=self.end_request_activity,
         )
+        self.model_history_view = ModelHistoryViewModule(
+            logger=logger,
+            config=lambda: self.config,
+        )
         self.auto_cache_cleanup = AutoCacheCleanupModule(logger=logger)
         self.builtin_command_allowlist = BuiltinCommandAllowlistModule(
             logger=logger,
@@ -288,6 +293,7 @@ class AstrNaRuntime:
         if self.config.get("optimize_dynamic_system_prompt", False):
             self.dynamic_system_prompt.install()
         self.reply_target_history.install()
+        self._sync_model_history_view()
         if self.config.get("optimize_image_history_context", False):
             self.image_history_context.install()
         if self.config.get("optimize_tool_history_context", False):
@@ -342,6 +348,7 @@ class AstrNaRuntime:
             self.image_history_context.configure_caption(
                 value and self.config.get("image_history_caption_enabled", False)
             )
+            self._configure_quoted_bot_media()
             self._rebuild_history_save_chain(
                 image_history_enabled=value,
                 tool_history_enabled=self.config.get(
@@ -403,6 +410,23 @@ class AstrNaRuntime:
         else:
             self.identity_follow_up.terminate()
 
+    def _sync_model_history_view(self) -> None:
+        if getattr(self, "_closed", False):
+            return
+        enabled = any(
+            self.config.get(key, False)
+            for key in (
+                "optimize_tool_history_context",
+                "optimize_image_history_context",
+                "optimize_group_chat_context",
+                "fix_deepseek_v4_400",
+            )
+        )
+        if enabled:
+            self.model_history_view.install()
+        else:
+            self.model_history_view.terminate()
+
     def _configure_image_caption(self) -> None:
         if self._closed:
             return
@@ -433,7 +457,12 @@ class AstrNaRuntime:
             self.quoted_bot_media.install()
         else:
             self.reply_target_history.set_self_quote_detector(None)
-            self.quoted_bot_media.terminate()
+            if self.config.get("optimize_image_history_context", False) and self.config.get(
+                "image_history_caption_enabled", False,
+            ):
+                self.quoted_bot_media.install(track_qq=False)
+            else:
+                self.quoted_bot_media.terminate()
 
     def _install_group_sender_concurrency(self) -> bool:
         """按宿主能力选择新版 AgentSession 后端或旧版包装后端。
@@ -606,12 +635,14 @@ class AstrNaRuntime:
             self.image_history_context.configure_caption(
                 value and self.config.get("optimize_image_history_context", False)
             )
+            self._configure_quoted_bot_media()
 
     async def sanitize_request(self, event: Any, req: Any) -> None:
         lifecycle_token = self._lifecycle_token
         if not self._is_lifecycle_current(lifecycle_token):
             return
         self.begin_request_activity(event)
+        self._sync_model_history_view()
         self.reply_target_history.set_semantic_enabled(
             self.config.get("optimize_reply_target_history", False),
         )
@@ -665,9 +696,9 @@ class AstrNaRuntime:
         else:
             self.tool_history_context.terminate()
 
-        if image_history_enabled:
+        if image_history_enabled and not self.model_history_view.host_supports_view():
             self.image_history_context.sanitize_request(req)
-        if tool_history_enabled:
+        if tool_history_enabled and not self.model_history_view.host_supports_view():
             self.tool_history_context.sanitize_request(req)
 
         self._configure_quoted_image_input()
@@ -769,7 +800,6 @@ class AstrNaRuntime:
 
         if self.config.get("fix_deepseek_v4_400", False):
             self.deepseek_v4_400.install()
-            self.deepseek_v4_400.sanitize(event, req)
         else:
             self.deepseek_v4_400.terminate()
 
@@ -1142,6 +1172,7 @@ class AstrNaRuntime:
         self._closed = True
         self._lifecycle_token = object()
         # 共享唤醒链必须在第一个 await 前拆除，避免旧 Runtime 继续占用全局入口。
+        self.model_history_view.terminate()
         self.group_wake_suppression.terminate()
         self.builtin_command_allowlist.terminate()
         self.parallel_tool_use.terminate()

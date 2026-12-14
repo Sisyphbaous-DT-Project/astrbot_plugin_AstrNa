@@ -33,12 +33,14 @@ _PRESENTING = contextvars.ContextVar("astrna_long_reply_presenting", default=Non
 class ContextSelection:
     text: str
     append_group_context: bool
+    rewrite_history: bool = True
 
 
 class SendTracker:
-    def __init__(self) -> None:
+    def __init__(self, segment_delivery: dict | None = None) -> None:
         self.succeeded = 0
         self.failed = 0
+        self.segment_delivery = segment_delivery
 
 
 class LongReplyContextModule:
@@ -342,7 +344,7 @@ class LongReplyContextModule:
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        """新版：只替换本回合最后一条 assistant 的正文，不新建消息。"""
+        """新版仅在确有业务修正时替换本回合最后一条 assistant 的正文。"""
         req = kwargs.get("req")
         all_messages = kwargs.get("all_messages")
         llm_response = kwargs.get("llm_response")
@@ -364,11 +366,14 @@ class LongReplyContextModule:
                 self._pending.pop(str(pending_key), None)
             return args, kwargs
 
-        durable = getattr(kwargs.get("writer"), "store", None) is not None
-        text = "" if durable else str((pending or {}).get("final_text") or "")
-        text = text or extract_llm_response_text(llm_response)
-        if not text:
-            text = join_text_content(get_message_content(assistant_message))
+        # 事件 Writer 只在原生保存后绑定 ID，由完整投递回执触发定点修正。
+        if getattr(kwargs.get("writer"), "store", None) is not None:
+            return args, kwargs
+        text = (
+            str((pending or {}).get("final_text") or "")
+            or extract_llm_response_text(llm_response)
+            or join_text_content(get_message_content(assistant_message))
+        )
         if not text:
             return args, kwargs
 
@@ -376,7 +381,7 @@ class LongReplyContextModule:
             all_messages,
             clamp_context_text(text),
         )
-        if pending_key and not durable:
+        if pending_key:
             self._pending.pop(pending_key, None)
         if not found or not changed:
             return args, kwargs
@@ -467,7 +472,7 @@ class LongReplyContextModule:
                             exc,
                         )
 
-                send_tracker = SendTracker()
+                send_tracker = SendTracker(active_module._segment_delivery(event) if active_module else None)
                 restore_send = install_send_tracker(event, send_tracker)
                 try:
                     processed = original_process(stage_self, event)
@@ -581,10 +586,16 @@ class LongReplyContextModule:
             return args, kwargs
 
         pending_key, pending = self._find_pending_for_event(event)
-        pending_text = str((pending or {}).get("final_text") or "")
-        text = pending_text or extract_llm_response_text(llm_response)
-        if not text:
-            text = join_text_content(get_message_content(assistant_message))
+        if (
+            pending is None
+            or pending.get("history_rewrite") is not True
+            or not pending.get("send_succeeded")
+            or pending.get("send_failed")
+        ):
+            if pending_key:
+                self._pending.pop(pending_key, None)
+            return args, kwargs
+        text = str(pending.get("final_text") or "")
         if not text:
             return args, kwargs
 
@@ -654,6 +665,7 @@ class LongReplyContextModule:
 
         final_text = clamp_context_text(selection.text)
         pending["final_text"] = final_text
+        pending["history_rewrite"] = selection.rewrite_history
         pending["append_group_context"] = selection.append_group_context
         pending["pipeline_context"] = pipeline_context
         if pending_key:
@@ -723,6 +735,9 @@ class LongReplyContextModule:
             return None
         cid = sanitize_key_part(pending.get("conversation_id"))
         identity = self._deferred_history_key(cid, pending)
+        if pending.get("history_rewrite") is False:
+            self._deferred_history.pop(identity, None)
+            return None
         deferred = self._deferred_history.get(identity)
         if not deferred:
             return None
@@ -815,12 +830,17 @@ class LongReplyContextModule:
             if turn is None:
                 return False
             kind, message_id = pending["output"]
-            # 输出 ID 与持久化的请求 ID 不同。保存完成后，日志中最后一条
-            # message.completed 才是最终回复；合并呈现用 turn.finished。
-            if kind != "turn.finished" and (
-                kind != "message.completed" or message_id != next(
-                    (e.payload.message_id for e in reversed(turn._events) if e.type == "message.completed"), None
-                )
+            if kind == "turn.finished":
+                visible_ids = {
+                    event.payload.message_id
+                    for event in turn._events if event.type == "message.completed"
+                    and any(getattr(part, "type", None) != "reasoning" for part in event.payload.content)
+                }
+                if len(visible_ids) > 1:
+                    self._deferred_history.pop(identity, None)
+                    return True
+            elif kind != "message.completed" or message_id != next(
+                (e.payload.message_id for e in reversed(turn._events) if e.type == "message.completed"), None
             ):
                 return False
         if pending.get("final_text") and pending["send_succeeded"] and not pending.get("send_failed"):
@@ -828,6 +848,14 @@ class LongReplyContextModule:
         else:
             self._deferred_history.pop(identity, None)
         return True
+
+    @staticmethod
+    def _segment_delivery(event: Any) -> dict | None:
+        delivery = get_event_extra(event, "_outputpro_segment_delivery")
+        result = get_event_extra(event, "_outputpro_segment_delivery_result")
+        if isinstance(delivery, dict) and result is safe_call(getattr(event, "get_result", None)):
+            return dict(delivery)
+        return None
 
     def record_send_result(self, event: Any, tracker: SendTracker) -> asyncio.Task[Any] | None:
         pending_key, pending = self._find_pending_for_event(event)
@@ -837,8 +865,25 @@ class LongReplyContextModule:
             get_event_extra(event, "_astrna_forward_retry_recovered_failures", 0),
         )
         unresolved_failures = max(0, tracker.failed - recovered_failures)
-        pending["send_succeeded"] = tracker.succeeded > 0
-        pending["send_failed"] = unresolved_failures > 0
+        segment_delivery = tracker.segment_delivery
+        if get_event_extra(event, "agent_stop_requested", False):
+            pending["send_succeeded"] = False
+            pending["send_failed"] = True
+        elif segment_delivery is not None:
+            attempted = sanitize_non_negative_int(segment_delivery.get("attempted", 0))
+            succeeded = sanitize_non_negative_int(segment_delivery.get("succeeded", 0))
+            failed = sanitize_non_negative_int(segment_delivery.get("failed", 0))
+            fully_delivered = (
+                attempted == succeeded
+                and failed == 0
+                and tracker.succeeded > 0
+                and unresolved_failures == 0
+            )
+            pending["send_succeeded"] = fully_delivered
+            pending["send_failed"] = not fully_delivered
+        else:
+            pending["send_succeeded"] = tracker.succeeded > 0
+            pending["send_failed"] = unresolved_failures > 0
         if not pending.get("conversation_id"):
             request = get_event_extra(event, "provider_request")
             conversation = getattr(request, "conversation", None)
@@ -1138,7 +1183,9 @@ def choose_context_selection(
         if pending_text and len(chain_text) < len(pending_text) * 0.8:
             return ContextSelection(pending_text, append_group_context=False)
         if pending_text and chain_text != pending_text:
-            return ContextSelection(chain_text, append_group_context=False)
+            return ContextSelection(
+                chain_text, append_group_context=False, rewrite_history=False,
+            )
         return None
 
     if pending_text and not chain_has_delivered_non_text_content(chain):

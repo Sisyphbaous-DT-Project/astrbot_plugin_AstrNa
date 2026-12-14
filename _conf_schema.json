@@ -109,7 +109,7 @@
   "image_history_caption_provider_id": {
     "type": "string",
     "description": "图片历史转述模型",
-    "hint": "挑一个已配好的视觉模型在后台把图片转成文字，会自动沿用你当前的图片转述提示词。模型看不了图或出错时会退回占位符。",
+    "hint": "挑一个已配好的视觉模型在后台把图片转成文字，会自动沿用你当前的图片转述提示词。保存时最多再等他 60 秒，后台总预算 90 秒；模型看不了图或出错时会退回占位符。",
     "_special": "select_provider",
     "default": "",
     "collapsed": true,
