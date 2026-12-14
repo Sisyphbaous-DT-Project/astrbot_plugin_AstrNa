@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from functools import wraps
 from typing import Any
 
+from ..utils.host_compat import with_plugin_history_writer
 from ..utils.patching import (
     is_wrapper_active,
     mark_wrapper_active,
@@ -766,7 +767,7 @@ class ReplyTargetHistoryModule:
         )
         if optimized_messages is all_messages:
             return args, kwargs
-        return setter(optimized_messages)
+        return with_plugin_history_writer(original_method, *setter(optimized_messages))
 
     async def remember_reply_target(
         self,

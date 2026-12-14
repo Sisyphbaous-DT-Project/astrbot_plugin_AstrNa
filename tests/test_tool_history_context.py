@@ -1346,6 +1346,7 @@ def test_agent_history_chain_covers_image_and_tool_in_either_order(
             all_messages=messages,
             runner_stats=object(),
             commit=object(),
+            writer=None,
         )
     )
 
@@ -1508,9 +1509,11 @@ async def run_real_sqlite_tool_history(api, tmp_path):
         assert api.session.save_agent_history is original_entry
 
         stored = await db.get_conversation_by_id(cid)
-        projected = json.dumps(stored.content, ensure_ascii=False)
-        assert full_result not in projected
-        assert TOOL_HISTORY_PLACEHOLDER in projected
+        assert await db.conversation_store.events(cid, event_type="context.rebased") == []
+        assert stored.content[2]["content"] == full_result
+        request = api.ProviderRequest(contexts=stored.content)
+        module.sanitize_request(request)
+        assert request.contexts[2]["content"] == TOOL_HISTORY_PLACEHOLDER
 
         tool_message = stored.content[2]
         assert tool_message["role"] == "tool"
@@ -1521,7 +1524,7 @@ async def run_real_sqlite_tool_history(api, tmp_path):
         await db.engine.dispose()
 
 
-def test_real_sqlite_keeps_raw_tool_events_and_compresses_projection(tmp_path, monkeypatch):
+def test_real_sqlite_compresses_tool_results_only_on_request(tmp_path, monkeypatch):
     # 本文件的替身 fixture 会把 runner 模块换成桩；跑真实链路前先放回真实模块。
     for name in (
         "astrbot.core.agent.runners.tool_loop_agent_runner",

@@ -1450,6 +1450,9 @@ def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first)
             async def save():
                 assert await history.save_agent_history(req=req, llm_response=LLMResponse(role="assistant", completion_text=model),
                     all_messages=[HostMessage(role="assistant", content=model)], runner_stats=None, commit=None, writer=writer)
+                initial, = await store.events(cid, event_type="context.rebased")
+                assert initial.payload["origin"] == "plugin"
+
             for identity in ("intermediate", "final"):
                 turn.emit(MessageCompleted(message_id=identity, content=(PlainOutput(text=model),)))
             turn.emit(TurnFinished(result=TurnResult()))
@@ -1473,6 +1476,9 @@ def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first)
             snap = await store.read(cid)
             assert count == 2 and snap.entries[-1]["id"] != "raw-model"
             assert snap.messages[-1]["content"] == "display-2"
+            initial, correction = await store.events(cid, event_type="context.rebased")
+            assert initial.payload is None
+            assert correction.payload["origin"] == "plugin"
         finally:
             module.terminate()
             await db.engine.dispose()

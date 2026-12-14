@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sys
 from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1438,6 +1439,8 @@ def host_430(monkeypatch):
         writer=None,
     ):
         saved.append({"req": req, "all_messages": all_messages})
+        if writer is not None:
+            await writer.save_history(all_messages)
         return True
 
     history.save_agent_history = save_agent_history
@@ -1532,6 +1535,7 @@ def test_430_save_history_strips_markers(host_430):
         ),
     ]
 
+    writer = SimpleNamespace(save_history=AsyncMock())
     run(
         host_430.history.save_agent_history(
             req=SimpleNamespace(conversation=None),
@@ -1539,6 +1543,7 @@ def test_430_save_history_strips_markers(host_430):
             all_messages=messages,
             runner_stats=None,
             commit=None,
+            writer=writer,
         )
     )
 
@@ -1546,6 +1551,7 @@ def test_430_save_history_strips_markers(host_430):
     assert "astrna_reply_target" not in saved[-1].content
     assert saved[-1].content == "你好呀"
     assert saved is not messages
+    writer.save_history.assert_awaited_once_with(saved, origin="plugin")
 
 
 def test_430_save_history_indexes_reply_target_with_recorded_event(host_430, fakes):

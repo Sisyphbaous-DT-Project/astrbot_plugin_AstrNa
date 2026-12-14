@@ -13,7 +13,11 @@ from ..utils.event_stop import (
     StopAwareTaskScope,
     event_requests_stop,
 )
-from ..utils.host_compat import is_internal_result_context
+from ..utils.host_compat import (
+    is_internal_result_context,
+    parse_save_history_writer,
+    with_plugin_history_writer,
+)
 from ..utils.patching import (
     is_wrapper_active,
     mark_wrapper_active,
@@ -341,7 +345,7 @@ class ImageHistoryContextModule:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            self._log("warning", "AstrNa 后台图片转述失败，回退原占位符: %s", exc)
+            self._log("warning", "AstrNa 后台图片转述失败，跳过摘要: %s", exc)
             return ""
         if result.status != STOP_AWARE_COMPLETED:
             return ""
@@ -444,7 +448,7 @@ class ImageHistoryContextModule:
                 token=pending.scope_token,
             )
         except asyncio.TimeoutError:
-            self._log("debug", "AstrNa 等待后台图片转述超时，使用原占位符。")
+            self._log("debug", "AstrNa 等待后台图片转述超时，跳过摘要。")
             return ""
         except asyncio.CancelledError:
             # 后台任务取消只回退；保存协程自身被取消仍向上传播。
@@ -470,11 +474,11 @@ class ImageHistoryContextModule:
         *,
         caption_summary: str = "",
     ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        """把清理后的副本当作 all_messages 传入原生保存入口。
-
-        新旧入口都以 all_messages 表示本轮完整历史：新版 save_agent_history
-        原样保留自己的空回复、临时内容与写入策略，只改它看到的这份副本。
-        """
+        """使用事件日志时，只有写入图片转述才需要替换历史副本。"""
+        if not caption_summary:
+            writer, _ = parse_save_history_writer(original_method, args, kwargs)
+            if writer is not None:
+                return args, kwargs
 
         parsed = parse_save_history_call(original_method, args, kwargs)
         if parsed is None:
@@ -501,7 +505,7 @@ class ImageHistoryContextModule:
         if not changed:
             return args, kwargs
 
-        return setter(sanitized_messages)
+        return with_plugin_history_writer(original_method, *setter(sanitized_messages))
 
     def _log(self, level: str, *args: Any) -> None:
         log = getattr(self.logger, level, None)

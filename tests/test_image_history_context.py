@@ -630,7 +630,7 @@ def read_conversation_messages(db_path):
     return messages
 
 
-async def run_real_sqlite_image_history(api, tmp_path):
+async def run_real_sqlite_image_history(api, tmp_path, caption):
     db_path = str(tmp_path / "history.db")
     db = api.SQLiteDatabase(db_path)
     try:
@@ -644,29 +644,6 @@ async def run_real_sqlite_image_history(api, tmp_path):
             link_display=False,
         )
         await writer.start_turn({"kind": "agent", "umo": umo})
-
-        writer.stage_history(
-            [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "看这张图"},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": BASE64_IMAGE, "id": None},
-                        },
-                    ],
-                },
-                {"role": "user", "content": "临时上下文", "_no_save": True},
-                {"role": "assistant", "content": "好的"},
-            ]
-        )
-        await writer.flush()
-
-        raw_event_payloads = read_conversation_messages(db_path)
-        raw_event_text = json.dumps(raw_event_payloads, ensure_ascii=False)
-        assert BASE64_IMAGE in raw_event_text
-        assert "临时上下文" in raw_event_text
 
         temporary_message = api.Message(role="user", content="临时上下文")
         temporary_message._no_save = True
@@ -690,6 +667,12 @@ async def run_real_sqlite_image_history(api, tmp_path):
             ),
             api.Message(role="assistant", content="好的"),
         ]
+        writer.stage_history(api.history.dump_messages(messages, include_temporary=True))
+        await writer.flush()
+
+        raw_event_text = json.dumps(read_conversation_messages(db_path), ensure_ascii=False)
+        assert BASE64_IMAGE in raw_event_text
+        assert "临时上下文" in raw_event_text
 
         async def commit(history, token_usage):
             await db.update_conversation(
@@ -703,14 +686,15 @@ async def run_real_sqlite_image_history(api, tmp_path):
         assert module.install() is True
         try:
             assert api.session.save_agent_history is api.history.save_agent_history
+            req = api.ProviderRequest(
+                conversation=api.Conversation(platform_id="qq", user_id=umo, cid=cid),
+                image_urls=[BASE64_IMAGE],
+            )
+            if caption:
+                provider = DummyCaptionProvider(caption)
+                start_caption(module, caption_context(provider), caption_event(), req)
             saved = await api.session.save_agent_history(
-                req=api.ProviderRequest(
-                    conversation=api.Conversation(
-                        platform_id="qq",
-                        user_id=umo,
-                        cid=cid,
-                    )
-                ),
+                req=req,
                 llm_response=api.LLMResponse(
                     role="assistant",
                     completion_text="好的",
@@ -730,8 +714,26 @@ async def run_real_sqlite_image_history(api, tmp_path):
 
         stored = await db.get_conversation_by_id(cid)
         projected = json.dumps(stored.content, ensure_ascii=False)
-        assert BASE64_IMAGE not in projected
-        assert IMAGE_HISTORY_PLACEHOLDER in projected
+        store = db.conversation_store
+        rebases = await store.events(cid, event_type="context.rebased")
+        if caption:
+            assert caption in stored.content[0]["content"][-1]["text"]
+            assert BASE64_IMAGE not in projected
+            assert IMAGE_HISTORY_PLACEHOLDER in projected
+            assert [event.payload["origin"] for event in rebases] == ["plugin"]
+
+            # 宿主替换上下文后，应回收上一份插件快照的正文。
+            await store.append(cid, [], history=stored.content[-1:], origin="system")
+            previous, _ = await store.events(cid, event_type="context.rebased")
+            assert previous.payload is None
+        else:
+            assert rebases == []
+            assert BASE64_IMAGE in projected
+            next_request = api.ProviderRequest(contexts=stored.content)
+            module.sanitize_request(next_request)
+            cleaned = json.dumps(next_request.contexts, ensure_ascii=False)
+            assert BASE64_IMAGE not in cleaned
+            assert IMAGE_HISTORY_PLACEHOLDER in cleaned
         assert "临时上下文" not in projected
         assert "临时文本" not in projected
         assert "持久文本" in projected
@@ -743,12 +745,13 @@ async def run_real_sqlite_image_history(api, tmp_path):
         await db.engine.dispose()
 
 
-def test_real_sqlite_keeps_raw_image_events_and_cleans_projection(tmp_path):
+@pytest.mark.parametrize("caption", ["", "一只猫"], ids=["no-caption", "caption"])
+def test_real_sqlite_rebases_only_for_image_caption(tmp_path, caption):
     api = load_new_host_api()
     if api is None:
         pytest.skip("需要 AstrBot 4.30 的 save_agent_history 事件历史入口")
 
-    run(run_real_sqlite_image_history(api, tmp_path))
+    run(run_real_sqlite_image_history(api, tmp_path, caption))
 
 
 class DummyCaptionProvider:

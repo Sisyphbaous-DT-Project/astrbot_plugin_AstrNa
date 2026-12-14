@@ -5,14 +5,15 @@ AstrBot 4.30 用 ``AgentWakeupEvent`` 取代旧版 ``CronMessageEvent``，唤醒
 ``AgentTurn`` 承载执行、用 ``send_to_user`` 表示是否允许自动投递。旧版没有
 这些字段，判定必须同时覆盖两条路径。
 
-本模块只做保守探测与事实归类：导入失败返回 ``None``，无法证明是内部调用时
-不猜，由调用方决定默认值。不在导入期读取真实配置、不访问平台、不修改宿主
-对象。
+无法证明是内部调用时由调用方决定默认值。历史保存代理只影响本次调用，
+不修改宿主的 writer 实现。
 """
 
 from __future__ import annotations
 
 import importlib
+import inspect
+from collections.abc import Callable
 from typing import Any
 
 WAKEUP_SOURCES = frozenset({"cron", "background_task", "plugin"})
@@ -322,3 +323,80 @@ def is_internal_result_context(
     if is_astrhe_silent_event(event):
         return True
     return safe_event_extra(event, INTERNAL_RESULT_EXTRA) is True
+
+
+_SaveCall = tuple[tuple[Any, ...], dict[str, Any]]
+
+
+def parse_save_history_writer(
+    original_method: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> tuple[Any, Callable[[Any], _SaveCall] | None]:
+    """提取保存入口的 writer，并保留原调用的参数位置。"""
+    if "writer" in kwargs:
+        return kwargs["writer"], lambda value: (args, {**kwargs, "writer": value})
+
+    try:
+        signature = inspect.signature(original_method)
+        bound = signature.bind_partial(*args, **kwargs)
+    except (TypeError, ValueError):
+        return None, None
+    if "writer" not in bound.arguments:
+        return None, None
+
+    index = list(signature.parameters).index("writer")
+
+    def set_writer(value: Any) -> _SaveCall:
+        return (*args[:index], value, *args[index + 1 :]), kwargs
+
+    return bound.arguments["writer"], set_writer
+
+
+class _PluginOriginWriterProxy:
+    """仅在保存插件改写的历史时补充事件来源。"""
+
+    def __init__(self, writer: Any) -> None:
+        object.__setattr__(self, "_writer", writer)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._writer, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._writer, name, value)
+
+    async def save_history(self, history: Any, *args: Any, **kwargs: Any) -> Any:
+        save = self._writer.save_history
+        try:
+            signature = inspect.signature(save)
+        except (TypeError, ValueError):
+            return await save(history, *args, **kwargs)
+
+        if "origin" in signature.parameters:
+            bound = signature.bind_partial(history, *args, **kwargs)
+            if bound.arguments.get("origin", "unknown") == "unknown":
+                bound.arguments["origin"] = "plugin"
+            return await save(*bound.args, **bound.kwargs)
+
+        if kwargs.get("origin", "unknown") == "unknown" and any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in signature.parameters.values()
+        ):
+            kwargs["origin"] = "plugin"
+        return await save(history, *args, **kwargs)
+
+
+def wrap_writer_plugin_origin(writer: Any) -> Any:
+    if isinstance(writer, _PluginOriginWriterProxy):
+        return writer
+    return _PluginOriginWriterProxy(writer)
+
+
+def with_plugin_history_writer(
+    original_method: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> _SaveCall:
+    """在消息替换后的参数上包装 writer，避免覆盖前一步的修改。"""
+    writer, set_writer = parse_save_history_writer(original_method, args, kwargs)
+    if writer is None or set_writer is None:
+        return args, kwargs
+    return set_writer(wrap_writer_plugin_origin(writer))

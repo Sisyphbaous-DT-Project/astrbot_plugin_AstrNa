@@ -14,6 +14,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 
+from ..utils.host_compat import wrap_writer_plugin_origin
 from ..utils.patching import (
     is_wrapper_active,
     mark_wrapper_active,
@@ -346,11 +347,10 @@ class LongReplyContextModule:
         req = kwargs.get("req")
         all_messages = kwargs.get("all_messages")
         llm_response = kwargs.get("llm_response")
+        writer = kwargs.get("writer")
         if not isinstance(all_messages, list):
             return args, kwargs
-        pending_key, pending = self._find_pending_for_request(
-            req, kwargs.get("writer")
-        )
+        pending_key, pending = self._find_pending_for_request(req, writer)
         if pending is None and not is_assistant_llm_response(llm_response):
             return args, kwargs
 
@@ -364,7 +364,7 @@ class LongReplyContextModule:
                 self._pending.pop(str(pending_key), None)
             return args, kwargs
 
-        durable = getattr(kwargs.get("writer"), "store", None) is not None
+        durable = getattr(writer, "store", None) is not None
         text = "" if durable else str((pending or {}).get("final_text") or "")
         text = text or extract_llm_response_text(llm_response)
         if not text:
@@ -390,6 +390,8 @@ class LongReplyContextModule:
             )
         updated = dict(kwargs)
         updated["all_messages"] = optimized_messages
+        if writer is not None:
+            updated["writer"] = wrap_writer_plugin_origin(writer)
         return args, updated
 
     def bind_request_event(self, event: Any, req: Any) -> None:
@@ -792,7 +794,7 @@ class LongReplyContextModule:
                             "payload": {
                                 "messages": merged,
                                 "reason": "legacy_replace",
-                                "origin": "system",
+                                "origin": "plugin",
                             },
                             "event_id": event_id,
                         }

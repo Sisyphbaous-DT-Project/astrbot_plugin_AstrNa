@@ -4,6 +4,7 @@ from copy import copy
 from dataclasses import replace
 from typing import Any
 
+from ..utils.host_compat import parse_save_history_writer
 from ..utils.patching import (
     is_wrapper_active,
     mark_wrapper_active,
@@ -266,11 +267,10 @@ class ToolHistoryContextModule:
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        """把压缩后的副本当作 all_messages 传入原生保存入口。
-
-        新旧入口都以 all_messages 表示本轮完整历史：新版 save_agent_history
-        原样保留自己的空回复、临时内容与写入策略，只改它看到的这份副本。
-        """
+        """事件日志已记录工具结果，只有旧版保存入口需要压缩副本。"""
+        writer, _ = parse_save_history_writer(original_method, args, kwargs)
+        if writer is not None:
+            return args, kwargs
 
         parsed = parse_save_history_call(original_method, args, kwargs)
         if parsed is None:
