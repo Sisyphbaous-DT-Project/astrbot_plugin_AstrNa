@@ -292,7 +292,7 @@ class AstrNaRuntime:
             self.forward_nodes.install()
         if self.config.get("optimize_dynamic_system_prompt", False):
             self.dynamic_system_prompt.install()
-        self.reply_target_history.install()
+        self._sync_reply_target_history()
         self._sync_model_history_view()
         if self.config.get("optimize_image_history_context", False):
             self.image_history_context.install()
@@ -340,7 +340,7 @@ class AstrNaRuntime:
         elif key == "optimize_quoted_image_input":
             self._configure_quoted_image_input()
         elif key == "optimize_reply_target_history":
-            self.reply_target_history.set_semantic_enabled(value)
+            self._sync_reply_target_history()
             self._configure_quoted_bot_media()
         elif key == "optimize_image_history_context":
             if self._closed:
@@ -409,6 +409,17 @@ class AstrNaRuntime:
             self.identity_follow_up.install()
         else:
             self.identity_follow_up.terminate()
+
+    def _sync_reply_target_history(self) -> None:
+        if self._closed:
+            return
+        enabled = self.config.get("optimize_reply_target_history", False)
+        was_enabled = self.reply_target_history.semantic_enabled
+        self.reply_target_history.set_semantic_enabled(enabled)
+        if enabled:
+            self.reply_target_history.install()
+        elif was_enabled:
+            self.reply_target_history.terminate()
 
     def _sync_model_history_view(self) -> None:
         if getattr(self, "_closed", False):
@@ -643,10 +654,7 @@ class AstrNaRuntime:
             return
         self.begin_request_activity(event)
         self._sync_model_history_view()
-        self.reply_target_history.set_semantic_enabled(
-            self.config.get("optimize_reply_target_history", False),
-        )
-        self.reply_target_history.install()
+        self._sync_reply_target_history()
         if self.config.get("optimize_long_reply_context", False):
             self.long_reply_context.bind_request_event(event, req)
         image_history_enabled = bool(
