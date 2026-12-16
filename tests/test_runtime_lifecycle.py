@@ -81,6 +81,37 @@ def test_terminated_runtime_does_not_resume_waking_chain_configuration(
     asyncio.run(run_case())
 
 
+def test_reply_target_history_hooks_follow_switch(monkeypatch):
+    from astrna.modules.reply_target_history import ReplyTargetHistoryModule
+
+    calls = []
+
+    def install(module):
+        calls.append(("install", module.semantic_enabled))
+        return True
+
+    def terminate(module):
+        calls.append(("terminate", module.semantic_enabled))
+
+    monkeypatch.setattr(ReplyTargetHistoryModule, "install", install)
+    monkeypatch.setattr(ReplyTargetHistoryModule, "terminate", terminate)
+    runtime = AstrNaRuntime(context=None, config={}, logger=FakeLogger())
+    try:
+        asyncio.run(runtime.sanitize_request(FakeEvent(), make_request()))
+        assert all(action != "install" for action, _ in calls)
+        runtime.update_dashboard_switch("optimize_reply_target_history", True)
+        assert calls[-1] == ("install", True)
+        runtime.update_dashboard_switch("optimize_reply_target_history", False)
+        assert calls[-1] == ("terminate", False)
+        calls.clear()
+        asyncio.run(runtime.sanitize_request(FakeEvent(), make_request()))
+        assert all(action != "install" for action, _ in calls)
+    finally:
+        asyncio.run(runtime.terminate())
+    runtime.update_dashboard_switch("optimize_reply_target_history", True)
+    assert calls[-1][0] == "terminate"
+
+
 def test_dashboard_switch_syncs_group_chat_context_optimizer_immediately():
     runtime = AstrNaRuntime(
         context=None,
