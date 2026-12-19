@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import weakref
 from dataclasses import dataclass
 from typing import Any
@@ -14,6 +15,18 @@ class _WrapperState:
 
 
 _WRAPPER_STATES: dict[int, _WrapperState] = {}
+
+
+def is_async_generator_entry(method: Any) -> bool:
+    """兼容用普通函数返回原异步生成器的装饰器，调用时仍保留外层。"""
+    if inspect.isasyncgenfunction(method):
+        return True
+    if not callable(method) or inspect.iscoroutinefunction(method):
+        return False
+    try:
+        return inspect.isasyncgenfunction(inspect.unwrap(method))
+    except ValueError:  # 第三方 __wrapped__ 链有环。
+        return False
 
 
 def same_callable(first: Any, second: Any) -> bool:
@@ -86,8 +99,8 @@ def is_wrapper_active(wrapper: Any) -> bool:
     return state is None or state.active
 
 
-def is_wrapper_in_chain(func: Any, wrapper: Any) -> bool:
-    """检查已登记的包装链，避免把仍在内层的有效包装误判为被替换。"""
+def is_wrapper_in_chain(func: Any, wrapper: Any, *, follow_wrapped: bool = False) -> bool:
+    """检查已登记的包装链。可按需沿第三方装饰器查找，但不据此拆除它。"""
     seen: set[tuple[int, int]] = set()
     while callable(func):
         target, owner = _split_callable(func)
@@ -98,9 +111,12 @@ def is_wrapper_in_chain(func: Any, wrapper: Any) -> bool:
         if same_callable(func, wrapper):
             return is_wrapper_active(wrapper)
         state = _get_wrapper_state(func)
-        if state is None:
+        if state is not None:
+            func = state.original
+        elif follow_wrapped:
+            func = getattr(func, "__wrapped__", None)
+        else:
             return False
-        func = state.original
     return False
 
 

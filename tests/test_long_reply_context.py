@@ -1479,6 +1479,45 @@ def test_agent_history_reinstall_restores_and_does_not_double_process(monkeypatc
     assert session.save_agent_history is fake_save_agent_history
 
 
+@pytest.mark.parametrize("save_first", [True, False])
+def test_forwarded_media_keeps_host_history_markers(monkeypatch, save_first):
+    if not gsc.GroupSenderConcurrencySessionModule.probe():
+        pytest.skip("旧宿主没有原生回合呈现入口")
+    from astrbot.core.astr_agent_runtime import history
+
+    text = "长回复" * 600
+    message = Message("assistant", text + " [Image]")
+    response = DummyLLMResponse(text)
+    response.result_chain = DummyResult([Plain(text), Image()])
+    event = DummyEvent()
+    req = DummyReq(DummyConversation())
+    event.set_extra("provider_request", req)
+    writer = SimpleNamespace(store=object(), _entries=[
+        {"id": "reply", "message": {"role": "assistant", "content": message.content}},
+    ])
+
+    async def save(**kwargs):
+        assert kwargs["all_messages"] == [message]
+        return True
+
+    monkeypatch.setattr(history, "save_agent_history", save)
+    module = LongReplyContextModule(logger=DummyLogger())
+    assert module.install()
+    try:
+        module.bind_request_event(event, req)
+        result = DummyResult([Node(response.result_chain.chain)])
+        if not save_first:
+            module.record_set_result(event, result)
+        assert run(history.save_agent_history(
+            req=req, llm_response=response, all_messages=[message], writer=writer,
+        ))
+        if save_first:
+            module.record_set_result(event, result)
+        assert not module._pending and not module._deferred_history
+    finally:
+        module.terminate()
+
+
 @pytest.mark.parametrize("save_first,buffered", [(True, False), (False, False), (True, True)],
                          ids=["journal-replay", "live-reader", "buffered-forward"])
 def test_only_sent_final_output_can_correct_sqlite_history(tmp_path, save_first, buffered):

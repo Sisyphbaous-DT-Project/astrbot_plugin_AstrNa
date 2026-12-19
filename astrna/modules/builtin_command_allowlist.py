@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextvars
 import inspect
 import types
+from functools import wraps
 from typing import Any
 
 from ..utils.patching import (
@@ -27,23 +28,10 @@ CANONICAL_COMMAND_BY_HANDLER = {
     "update_dashboard": "dashboard_update",
     "set_variable": "set",
     "unset_variable": "unset",
+    "sandbox": "sandbox",
 }
 
-SUPPORTED_BUILTIN_COMMANDS = tuple(
-    [
-        "help",
-        "sid",
-        "name",
-        "reset",
-        "stop",
-        "new",
-        "stats",
-        "provider",
-        "dashboard_update",
-        "set",
-        "unset",
-    ]
-)
+SUPPORTED_BUILTIN_COMMANDS = tuple(CANONICAL_COMMAND_BY_HANDLER.values())
 
 _allowed_builtin_commands: contextvars.ContextVar[set[str] | None] = (
     contextvars.ContextVar("astrna_allowed_builtin_commands", default=None)
@@ -205,16 +193,27 @@ class BuiltinCommandAllowlistModule:
             original_help_builder = help_cls._build_reserved_command_lines
             module_cls._original_help_builder = original_help_builder
 
-            async def astrna_build_reserved_command_lines(help_self: Any) -> list[str]:
+            @wraps(original_help_builder, updated=())
+            async def astrna_build_reserved_command_lines(
+                help_self: Any, *args: Any, **kwargs: Any,
+            ) -> list[str]:
                 active_module = module_cls._active_module
                 if not is_wrapper_active(astrna_build_reserved_command_lines):
                     active_module = None
                 if active_module is None or not active_module._enabled:
-                    result = original_help_builder(help_self)
+                    result = original_help_builder(help_self, *args, **kwargs)
                     if inspect.isawaitable(result):
                         return await result
                     return result
-                return await build_allowlisted_help_lines(active_module.allowed_commands)
+                # 旧宿主无参数，4.30 增加语言，4.30.5 再传入会话标识。
+                locale = kwargs.get("locale", args[0] if args else None)
+                umo = kwargs.get("umo", args[1] if len(args) > 1 else None)
+                allowed = active_module.allowed_commands
+                if "sandbox" in allowed:
+                    cfg = help_self.context.get_config(umo=umo) if umo is not None else {}
+                    if cfg.get("provider_settings", {}).get("computer_use_runtime") != "sandbox":
+                        allowed.discard("sandbox")
+                return await build_allowlisted_help_lines(allowed, locale=locale)
 
             astrna_build_reserved_command_lines._astrna_builtin_command_allowlist_patch = True
             mark_wrapper_active(
@@ -342,7 +341,9 @@ def has_patch_marker(callable_obj: Any) -> bool:
     return bool(getattr(func, "_astrna_builtin_command_allowlist_patch", False))
 
 
-async def build_allowlisted_help_lines(allowed_commands: set[str]) -> list[str]:
+async def build_allowlisted_help_lines(
+    allowed_commands: set[str], *, locale: str | None = None,
+) -> list[str]:
     try:
         from astrbot.core.star import command_management
     except Exception:
@@ -350,7 +351,7 @@ async def build_allowlisted_help_lines(allowed_commands: set[str]) -> list[str]:
 
     try:
         commands = await command_management.list_commands()
-    except BaseException:
+    except Exception:
         return []
 
     lines: list[str] = []
@@ -376,6 +377,14 @@ async def build_allowlisted_help_lines(allowed_commands: set[str]) -> list[str]:
             continue
 
         description = item.get("description") or ""
+        if locale:
+            try:
+                from astrbot.builtin_stars.builtin_commands.i18n import translate
+
+                description = translate(f"command.{item['handler_name']}", locale)
+            except (ImportError, KeyError):
+                # 没有内置翻译时使用指令管理器登记的描述。
+                pass
         desc_text = f" - {description}" if description else ""
         lines.append(f"/{effective}{desc_text}")
     return lines

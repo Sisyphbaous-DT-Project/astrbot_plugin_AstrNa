@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import sys
+from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -392,14 +394,23 @@ def test_terminate_stops_tool_call_preamble_before_first_await():
     asyncio.run(run_case())
 
 
-def test_real_tool_call_preamble_install_lifecycle():
+@pytest.mark.parametrize("decorated", [False, True])
+def test_real_tool_call_preamble_install_lifecycle(monkeypatch, decorated):
     _require_astrbot_source()
     from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 
     from astrna.modules.tool_call_preamble import ToolCallPreambleModule
 
-    native_step = ToolLoopAgentRunner.step
     ToolCallPreambleModule.restore_patch()
+    if decorated:
+        original = ToolLoopAgentRunner.step
+
+        @wraps(original)
+        def external_step(runner):
+            return original(runner)
+
+        monkeypatch.setattr(ToolLoopAgentRunner, "step", external_step)
+    native_step = ToolLoopAgentRunner.step
     runtime = AstrNaRuntime(
         context=None,
         config={
@@ -424,7 +435,7 @@ def test_real_tool_call_preamble_install_lifecycle():
         assert ToolLoopAgentRunner.step is native_step
 
 
-def test_real_interleaved_install_with_handoff_does_not_stack():
+def test_real_interleaved_install_with_handoff_does_not_stack(monkeypatch):
     """与真实 handoff 交替同步 50 次：step 包装层数不得增长（防互相套娃回归）。"""
     _require_astrbot_source()
     from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
@@ -435,6 +446,7 @@ def test_real_interleaved_install_with_handoff_does_not_stack():
     native_step = ToolLoopAgentRunner.step
     GroupChatContextHandoffModule.restore_patch()
     ToolCallPreambleModule.restore_patch()
+    native_reset = ToolLoopAgentRunner.reset
     runtime = AstrNaRuntime(
         context=None,
         config={
@@ -445,21 +457,34 @@ def test_real_interleaved_install_with_handoff_does_not_stack():
         logger=FakeLogger(),
     )
     try:
-        # 首轮交替让 handoff 完成一次链顶重包（被压层转为 inactive 透明转发），
-        # 之后层数必须保持稳定。
         runtime._configure_tool_call_preamble()
         runtime._configure_group_chat_context_optimizer()
         steady_layers = _count_step_wrapper_layers(ToolLoopAgentRunner.step)
         assert steady_layers >= 2, "handoff 与过场白门卫都应安装在 step 链上"
+        # ACP 用 reset 的公开签名检查宿主兼容性。
+        assert inspect.signature(ToolLoopAgentRunner.reset) == inspect.signature(native_reset)
         for _ in range(50):
             runtime._configure_group_chat_context_optimizer()
             runtime._configure_tool_call_preamble()
         assert _count_step_wrapper_layers(ToolLoopAgentRunner.step) == steady_layers
+
+        reset = ToolLoopAgentRunner.reset
+
+        @wraps(reset)
+        async def external_reset(*args, **kwargs):
+            return await reset(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ToolLoopAgentRunner, "reset", external_reset)
+            runtime._configure_group_chat_context_optimizer()
+            assert ToolLoopAgentRunner.reset is external_reset
+            assert runtime.group_chat_context_optimizer._handoff.supports_handoff
     finally:
         asyncio.run(runtime.terminate())
         GroupChatContextHandoffModule.restore_patch()
         ToolCallPreambleModule.restore_patch()
         assert ToolLoopAgentRunner.step is native_step
+        assert ToolLoopAgentRunner.reset is native_reset
 
 
 def test_dashboard_switch_syncs_identity_follow_up_immediately():

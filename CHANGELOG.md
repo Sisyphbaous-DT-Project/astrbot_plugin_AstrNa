@@ -1,5 +1,18 @@
 # 更新日志
 
+## 1.8.6
+
+- 修复与 Antigravity ACP 的加载顺序冲突（[Issue #10](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa/issues/10)）。
+  - 先加载 AstrNa 时，开启工具历史、图片历史、群聊上下文优化或 DeepSeek V4 修复后，ACP 也能正常加载和重载。
+  - 先加载 ACP 时，输出字数限制、隐藏工具调用前的过场白和 `send_message_to_user` 优化都能正常生效。
+- 兼容 [AstrBot #11949](https://github.com/AstrBotDevs/AstrBot/pull/11949) 新增的模型调用参数，避免开启限字或发送工具优化后普通聊天报错。旧版宿主继续沿用原来的调用方式。
+- 修复开启内置指令白名单后发送 `/help` 报错的问题。帮助列表会按会话语言显示，保留指令改名和停用设置。
+- 在 AstrNa 控制台切换内置指令白名单、关闭群聊 @Bot 唤醒或关闭群聊引用 Bot 唤醒后，下一条消息就按新设置处理。保存失败时恢复原有规则。
+- 内置指令白名单新增 `/sandbox`。使用 AstrBot `4.30.5` 及以上版本且当前会话已启用沙盒时，可手动勾选放行。已有名单保持不变，权限仍由 AstrBot 检查。
+- 修复开启「优化超长回复上下文」后，图文回复转成合并转发时历史里的 `[Image]` 标记丢失的问题。纯文本长回复仍按实际投递结果补回正文。
+- 关闭「优化回复历史标记」时，AstrNa 不再为这项功能挂载引用处理和历史保存入口。感谢 [VailElla](https://github.com/VailElla) 的 [PR #9](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa/pull/9)。
+- 同步版本元数据、`README.md` 与 `CHANGELOG.md` 至正式版 `1.8.6`。更新后热重载 AstrNa 即可。若 ACP 此前加载失败，请再重新加载 ACP。
+
 ## 1.8.5
 
 - 修复 AstrBot `4.30` 事件日志架构下，工具历史、图片历史和群聊临时背景优化可能反复生成完整 `context.rebased` 快照的问题：纯模型优化改为在 Runner 出站前处理独立副本，当前回合的工具结果、图片、追问及私有标记保持完整，宿主继续保存原始历史；旧版 AstrBot 保留原保存契约。

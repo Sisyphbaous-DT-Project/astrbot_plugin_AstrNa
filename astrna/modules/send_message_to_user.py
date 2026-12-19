@@ -5,6 +5,7 @@ from typing import Any
 
 from ..utils import host_compat
 from ..utils.patching import (
+    is_async_generator_entry,
     is_wrapper_active,
     mark_wrapper_active,
     mark_wrapper_inactive,
@@ -60,11 +61,13 @@ class SendMessageToUserModule:
             module_cls._original_iter_llm_responses_with_fallback = original
             original_method = original
 
-            async def astrna_iter_llm_responses_with_fallback(runner_self: Any):
+            async def astrna_iter_llm_responses_with_fallback(
+                runner_self: Any, *args: Any, **kwargs: Any,
+            ):
                 active_module = module_cls._active_module
                 if not is_wrapper_active(astrna_iter_llm_responses_with_fallback):
                     active_module = None
-                async for llm_response in original_method(runner_self):
+                async for llm_response in original_method(runner_self, *args, **kwargs):
                     if active_module is None:
                         yield llm_response
                         continue
@@ -262,7 +265,7 @@ class SendMessageToUserModule:
         except Exception:
             return None
         method = getattr(ToolLoopAgentRunner, "_iter_llm_responses_with_fallback", None)
-        if method is not None and not inspect.isasyncgenfunction(method):
+        if method is not None and not is_async_generator_entry(method):
             self._log(
                 "warning",
                 "AstrNa 检测到工具调用响应入口不是异步生成器，跳过优化send_message_to_user工具。",

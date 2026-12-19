@@ -1105,17 +1105,16 @@ def test_apply_setting_command_allowlist(fakes):
         }))
     result = _run(apply_setting(config, runtime, None, {
         "key": "custom_builtin_commands_allowlist",
-        "value": ["help", "sid", "help", "reset"],
+        "value": ["help", "sid", "help", "sandbox", "reset"],
     }))
     # 去重保序
-    assert config["custom_builtin_commands_allowlist"] == ["help", "sid", "reset"]
-    assert runtime.builtin_command_allowlist.allowed_commands == {
-        "help", "sid", "reset",
-    }
+    expected = ["help", "sid", "sandbox", "reset"]
+    assert config["custom_builtin_commands_allowlist"] == expected
+    assert runtime.builtin_command_allowlist.allowed_commands == set(expected)
     state = {s["key"]: s for s in result["feature"]["settings"]}
-    assert state["custom_builtin_commands_allowlist"]["state"]["value"] == [
-        "help", "sid", "reset",
-    ]
+    allowlist = state["custom_builtin_commands_allowlist"]
+    assert allowlist["state"]["value"] == expected
+    assert {"id": "sandbox", "label": "/sandbox"} in allowlist["options"]
     _run(runtime.terminate())
 
 

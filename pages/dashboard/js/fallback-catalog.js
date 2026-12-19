@@ -213,7 +213,7 @@ const FEATURES = [
  */
 const COMMAND_OPTIONS = [
   "help", "sid", "name", "reset", "stop", "new",
-  "stats", "provider", "dashboard_update", "set", "unset",
+  "stats", "provider", "dashboard_update", "set", "unset", "sandbox",
 ].map((id) => ({ id, label: `/${id}` }));
 
 function setting(key, control, name, description, animation, extra = {}) {
@@ -336,7 +336,9 @@ const FALLBACK_SETTINGS = {
     setting("custom_builtin_commands_allowlist", "command_multi", "允许使用的内置指令",
       "多选要放行的 AstrBot 核心内置指令；一个都不选则全部停用。",
       "builtin-allowlist",
-      { notes: ["在指令管理里改过名也会按原功能放行"], options: COMMAND_OPTIONS, state: { value: [] } }),
+      { notes: ["在指令管理里改过名也会按原功能放行",
+        "/sandbox 需要 AstrBot 4.30.5 及以上版本，且当前会话已启用沙盒"],
+        options: COMMAND_OPTIONS, state: { value: [] } }),
   ],
   parallel_tool_use_enabled: [
     setting("parallel_tool_use_allowlist", "tool_multi", "允许并发的工具",

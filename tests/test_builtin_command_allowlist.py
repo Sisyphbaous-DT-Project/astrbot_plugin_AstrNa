@@ -4,7 +4,7 @@ import asyncio
 import sys
 from dataclasses import dataclass
 from functools import wraps
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -221,6 +221,13 @@ def fake_astrbot_modules(monkeypatch):
                 "effective_command": "help",
                 "original_command": "help",
                 "description": "Show help message",
+            },
+            {
+                "reserved": True,
+                "enabled": True,
+                "handler_name": "sandbox",
+                "module_path": BUILTIN_COMMANDS_MODULE,
+                "effective_command": "box",
             },
             {
                 "reserved": True,
@@ -447,6 +454,26 @@ def test_help_lines_are_filtered_by_allowlist(fake_astrbot_modules):
     assert lines == [
         "/sid2 - Get session ID",
         "/provider - View or switch LLM Provider",
+    ]
+
+
+def test_help_uses_locale_and_session_without_changing_allowlist(fake_astrbot_modules, monkeypatch):
+    i18n = ModuleType("astrbot.builtin_stars.builtin_commands.i18n")
+    i18n.translate = lambda key, locale: f"{locale}/{key}"
+    monkeypatch.setitem(sys.modules, i18n.__name__, i18n)
+    module = BuiltinCommandAllowlistModule(
+        logger=FakeLogger(), enabled=True, allowlist=["help", "sid", "sandbox"],
+    )
+    assert module.install()
+    command = fake_astrbot_modules.help_cls()
+    command.context = SimpleNamespace(get_config=lambda umo: {
+        "provider_settings": {"computer_use_runtime": "sandbox" if umo == "a" else "none"},
+    })
+    build = command._build_reserved_command_lines
+    assert run(build("en-US")) == ["/sid2 - en-US/command.sid"]
+    assert run(build(locale="zh-CN", umo="b")) == ["/sid2 - zh-CN/command.sid"]
+    assert run(build("zh-CN", "a")) == [
+        "/sid2 - zh-CN/command.sid", "/box - zh-CN/command.sandbox",
     ]
 
 

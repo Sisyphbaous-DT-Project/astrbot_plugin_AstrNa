@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from functools import wraps
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -220,6 +221,41 @@ def test_enabled_runtime_installs_patch_and_terminate_restores(
     assert astrbot_runner_modules.runner_cls._iter_llm_responses_with_fallback is not original
     asyncio.run(runtime.terminate())
     assert astrbot_runner_modules.runner_cls._iter_llm_responses_with_fallback is original
+
+
+def test_decorated_response_entry_preserves_new_host_arguments(
+    fakes, astrbot_runner_modules, monkeypatch,
+):
+    cls = astrbot_runner_modules.runner_cls
+    calls = []
+
+    async def responses(self, *, trusted_token_usage):
+        yield self.response
+
+    # ACP 的普通函数返回原异步生成器。检查时可追溯原函数，调用仍须经过 ACP。
+    @wraps(responses)
+    def external(self, **kwargs):
+        calls.append(kwargs)
+        return responses(self, **kwargs)
+
+    monkeypatch.setattr(cls, "_iter_llm_responses_with_fallback", external)
+    runtime = fakes.build_runtime({
+        "optimize_send_message_to_user": True,
+        "output_length_limit_enabled": True,
+        "output_length_limit_max_chars": 12,
+    })
+    runner = build_runner(tool_response([{"type": "plain", "text": "A" * 90}]))
+
+    async def collect():
+        return [r async for r in runner._iter_llm_responses_with_fallback(trusted_token_usage=42)]
+
+    try:
+        [result] = asyncio.run(collect())
+        assert result.role == "assistant" and result.completion_text == "A" * 12
+        assert calls == [{"trusted_token_usage": 42}]
+    finally:
+        asyncio.run(runtime.terminate())
+    assert cls._iter_llm_responses_with_fallback is external
 
 
 def test_restore_does_not_remove_outer_wrapper(astrbot_runner_modules):

@@ -34,11 +34,11 @@ AstrBot 4.30 起 step() 改为输出 RunnerEventPayload 事件，同一门卫改
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Mapping
 from typing import Any
 
 from ..utils.patching import (
+    is_async_generator_entry,
     is_wrapper_active,
     mark_wrapper_active,
     mark_wrapper_inactive,
@@ -110,7 +110,7 @@ class ToolCallPreambleModule:
 
         if module_cls._original_step is None:
             original = getattr(runner_cls, "step", None)
-            if not callable(original) or not inspect.isasyncgenfunction(original):
+            if not is_async_generator_entry(original):
                 self._log("warning", "AstrNa 检测到 step 不是异步生成器，跳过隐藏工具过场白。")
                 return False
             module_cls._runner_cls = runner_cls
@@ -283,9 +283,6 @@ def load_runner_cls() -> type | None:
             ToolLoopAgentRunner,
         )
     except Exception:  # noqa: BLE001
-        return None
-    method = getattr(ToolLoopAgentRunner, "step", None)
-    if method is not None and not inspect.isasyncgenfunction(method):
         return None
     return ToolLoopAgentRunner
 

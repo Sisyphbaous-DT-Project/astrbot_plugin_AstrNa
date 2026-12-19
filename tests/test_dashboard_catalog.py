@@ -283,6 +283,37 @@ def test_apply_switch_success_updates_config_and_runtime(fakes):
     asyncio.run(runtime.terminate())
 
 
+@pytest.mark.parametrize("key", [
+    "custom_builtin_commands_enabled",
+    "disable_group_at_bot_wake",
+    "disable_group_reply_to_bot_wake",
+])
+def test_switch_updates_wake_rules_without_a_model_request(fakes, key):
+    config = FakeConfig({
+        key: False,
+        "custom_builtin_commands_allowlist": ["sid"],
+        "disable_group_at_bot_wake_all_groups": True,
+        "disable_group_reply_to_bot_wake_all_groups": True,
+    }, fail_save=True)
+    runtime = fakes.build_runtime(config)
+
+    def enabled():
+        if key == "custom_builtin_commands_enabled":
+            return runtime.builtin_command_allowlist._enabled
+        return runtime.group_wake_suppression.has_active_rules
+
+    try:
+        with pytest.raises(OSError):
+            asyncio.run(apply_switch(config, runtime, key, True))
+        assert not enabled()
+        asyncio.run(apply_switch(config, runtime, key, True))
+        assert enabled()
+        asyncio.run(apply_switch(config, runtime, key, False))
+        assert not enabled()
+    finally:
+        asyncio.run(runtime.terminate())
+
+
 def test_apply_switch_rolls_back_when_save_fails(fakes):
     config = FakeConfig({"fix_deepseek_v4_400": False}, fail_save=True)
     runtime = fakes.build_runtime(dict(config))

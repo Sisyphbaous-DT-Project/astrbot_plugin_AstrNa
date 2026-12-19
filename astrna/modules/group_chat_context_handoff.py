@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import weakref
+from functools import wraps
 from typing import Any, Callable
 
 from ..utils.event_stop import event_requests_stop
 from ..utils.patching import (
     is_wrapper_active,
+    is_wrapper_in_chain,
     mark_wrapper_active,
     mark_wrapper_inactive,
     same_callable,
@@ -154,9 +156,9 @@ class GroupChatContextHandoffModule:
 
     def _current_wrapper(self, host: type, method: str, wrapper_attr: str) -> bool:
         wrapper = getattr(type(self), wrapper_attr)
-        return (
-            wrapper is not None and is_wrapper_active(wrapper)
-            and same_callable(getattr(host, method, None), wrapper)
+        # ACP 可能后装在外层。若原包装仍在调用链上，重装会妨碍 ACP 按身份卸载。
+        return wrapper is not None and is_wrapper_in_chain(
+            getattr(host, method, None), wrapper, follow_wrapped=True,
         )
 
     def _publish_wrapper(
@@ -240,6 +242,7 @@ class GroupChatContextHandoffModule:
         return installed
 
     def _install_reset(self, host: type, original: Any) -> None:
+        @wraps(original, updated=())
         async def reset(runner: Any, *args: Any, **kwargs: Any) -> Any:
             active = self._active(reset)
             request = kwargs.get("request", args[1] if len(args) > 1 else None)

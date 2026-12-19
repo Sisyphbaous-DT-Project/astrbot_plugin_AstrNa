@@ -325,8 +325,8 @@ class AstrNaRuntime:
     def update_dashboard_switch(self, key: str, value: bool) -> None:
         """同步功能控制台修改的单个布尔主开关到合并配置副本。
 
-        只接受 DEFAULT_CONFIG 中的布尔键；其余键一律拒绝。图片准备、图片历史、
-        转述和追问身份主开关立即同步，其余模块在下一次相关事件中读取配置。
+        只接受 DEFAULT_CONFIG 中的布尔键。唤醒检查早于模型请求，
+        因此指令白名单和群聊唤醒规则必须在切换时同步。
         """
         if key not in DEFAULT_CONFIG:
             raise ValueError(f"未知的配置开关: {key}")
@@ -335,6 +335,12 @@ class AstrNaRuntime:
         self.config[key] = value
         if key == "parallel_tool_use_enabled":
             self._configure_parallel_tool_use()
+        elif key in (
+            "custom_builtin_commands_enabled",
+            "disable_group_at_bot_wake",
+            "disable_group_reply_to_bot_wake",
+        ):
+            self._configure_waking_check_chain()
         elif key == "provider_session_headers_enabled":
             self._configure_provider_session_headers()
         elif key == "optimize_quoted_image_input":

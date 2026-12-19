@@ -305,6 +305,15 @@ class LongReplyContextModule:
             if not is_wrapper_active(astrna_save_agent_history):
                 active_module = None
             if active_module is not None:
+                # 4.30.5 起，宿主在正文中保留媒体位置。只提取文字写回会丢掉这些标记。
+                response_chain = getattr(kwargs.get("llm_response"), "result_chain", None)
+                if has_media_content(response_chain):
+                    key, _ = active_module._find_pending_for_request(
+                        kwargs.get("req"), kwargs.get("writer"),
+                    )
+                    if key:
+                        active_module._pending.pop(key, None)
+                    return await original(*args, **kwargs)
                 try:
                     args, kwargs = await active_module.optimize_agent_history_call(
                         args,
@@ -512,7 +521,8 @@ class LongReplyContextModule:
             return
         existing_key = get_event_extra(event, "_astrna_long_reply_pending_key")
         chain = getattr(result, "chain", None)
-        if not isinstance(chain, list):
+        # 保存和展示都可能先发生，媒体回复在两端都不登记纯文本写回。
+        if not isinstance(chain, list) or (type(self)._save_targets and has_media_content(result)):
             if isinstance(existing_key, str) and existing_key:
                 self._pending.pop(existing_key, None)
             return
@@ -1210,6 +1220,11 @@ def has_forward_nodes(chain: list[Any]) -> bool:
         return False
 
     return any(walk(comp) for comp in chain)
+
+
+def has_media_content(result: Any) -> bool:
+    chain = getattr(result, "chain", None)
+    return isinstance(chain, list) and chain_has_delivered_non_text_content(chain)
 
 
 def chain_has_delivered_non_text_content(chain: list[Any]) -> bool:

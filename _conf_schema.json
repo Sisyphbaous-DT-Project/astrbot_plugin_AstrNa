@@ -404,7 +404,8 @@
       "provider",
       "dashboard_update",
       "set",
-      "unset"
+      "unset",
+      "sandbox"
     ],
     "labels": [
       "/help - 查看可用指令和 AstrBot 版本信息",
@@ -417,7 +418,8 @@
       "/provider - 查看或切换模型供应商，需要管理员权限",
       "/dashboard_update - 更新 AstrBot WebUI，需要管理员权限",
       "/set - 设置当前会话变量",
-      "/unset - 删除当前会话变量"
+      "/unset - 删除当前会话变量",
+      "/sandbox - 查看或重置当前会话的沙盒工作区（AstrBot 4.30.5 起）"
     ],
     "hint": "多选要放行的 AstrBot 核心内置指令；即使在指令管理里改过名，也会按原功能放行。一个都不选则全部停用。",
     "default": [],

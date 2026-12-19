@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import aclosing
 from dataclasses import dataclass
+from functools import wraps
 from weakref import ref
 from typing import Any, Callable
 
@@ -90,6 +91,7 @@ class ModelHistoryViewModule:
             return False
         event_host = callable(original_recorded)
 
+        @wraps(original_reset, updated=())
         async def reset(runner: Any, *args: Any, **kwargs: Any) -> Any:
             active = cls._active_module is self and is_wrapper_active(reset)
             request = kwargs.get("request", args[1] if len(args) > 1 else None)

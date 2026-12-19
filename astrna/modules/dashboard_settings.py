@@ -301,7 +301,10 @@ SETTINGS: tuple[dict[str, Any], ...] = (
         "允许使用的内置指令",
         "多选要放行的 AstrBot 核心内置指令；一个都不选则全部停用。",
         "builtin-allowlist",
-        notes=("在指令管理里改过名也会按原功能放行",),
+        notes=(
+            "在指令管理里改过名也会按原功能放行",
+            "/sandbox 需要 AstrBot 4.30.5 及以上版本，且当前会话已启用沙盒",
+        ),
     ),
     # LLM 并发工具调用（1）
     _setting(

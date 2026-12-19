@@ -9,9 +9,9 @@ AstrNa 是一款面向 AstrBot 的优化插件。它不改 AstrBot Core 源码�
 > 💌 售后：`777879783`
 > 有问题请加，清漪也会蹦出来一起捣鼓。
 
-🎉 AstrNa 当前正式版：`1.8.5`
+🎉 AstrNa 当前正式版：`1.8.6`
 
-当前已测试兼容 AstrBot 版本：`4.30.4`
+当前已测试兼容 AstrBot 版本：`4.30.5`
 
 - 仓库地址：[Sisyphbaous-DT-Project/astrbot_plugin_AstrNa](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa)
 - 作者主页：[Sisyphbaous-DT-Project](https://github.com/Sisyphbaous-DT-Project)
@@ -192,6 +192,7 @@ AstrNa 会在发送请求前做兼容修复，不会改写用户消息正文，�
 - 不展开群友发送的合并转发、Forward、Node 或 Nodes。
 - 不改变真实发送到聊天平台的消息内容。
 - 尊重 `_no_save`、tool calls、纯媒体结果、私聊/群聊边界。
+- AstrBot `4.30.5` 起，图文回复转成合并转发后，历史仍保留宿主记录的正文和 `[Image]` 等媒体标记。
 - 在确认完整投递后，需要补写的长回复正文最多保留 20000 字，超过后会截断并标记。事件宿主原生保存时保留原文。
 
 ### AstrBot插件缓存优化
@@ -379,6 +380,8 @@ AstrNa 可以分别关闭指定群聊中的两种唤醒：
 - “关闭群聊 @Bot 唤醒”：只移除 @Bot 带来的必定回复。
 - “关闭群聊引用 Bot 唤醒”：只移除引用 Bot 消息带来的必定回复。
 
+在 AstrNa 控制台保存这两个开关后，下一条群消息就按新设置处理。
+
 每项功能都有“应用于所有群聊”和“目标群聊 ID”两个折叠设置。全群开关打开时会忽略 ID 列表；全群开关关闭且列表为空时不会影响任何群。每项填写一个群聊 ID，不需要 UMO，可用 AstrBot 的 `/sid` 查看群号。不同平台恰好使用同一个群 ID 时会同时命中。
 
 命中后，原始 At、引用内容和引用图片都会保留，群聊上下文、普通插件和 AstrBot 主动回复仍按普通群消息处理；它不是“整条消息静默”。唤醒词和 AstrBot 已识别的有效指令优先，`@全体`、At 其他成员、引用其他成员和私聊不受影响。单独发送一个 @Bot 时，AstrNa 也会跳过 AstrBot 原生的问候与 60 秒等待器。
@@ -436,6 +439,9 @@ AstrBot 自带“禁用自带指令”是总开关，打开后核心内置指令
 - `/dashboard_update`：更新 AstrBot WebUI，需要管理员权限。
 - `/set`：设置当前会话变量。
 - `/unset`：删除当前会话变量。
+- `/sandbox`（AstrBot `4.30.5` 起）可用 `/sandbox status` 查看当前会话的沙盒状态，用 `/sandbox reset` 重置工作区。当前会话需启用沙盒，权限由 AstrBot 检查。已有白名单需手动勾选。
+
+在 AstrNa 控制台保存后，下一条指令就按新名单处理。勾选 `help` 后，`/help` 会按当前会话的语言和可用功能显示指令，保留在指令管理中设置的名称。
 
 开启后，选中的核心内置指令会继续走 AstrBot 原本的指令处理流程；没选中的核心内置指令不会触发。AstrNa 不绕过管理员权限、不改参数解析、不接管指令实际行为，也不会影响第三方插件指令或 `builtin_commands_extension` 扩展指令。
 
@@ -511,7 +517,9 @@ GitHub Token 是可选的。留空时只能生成草稿，不能自动提交。�
 
 ## 兼容性
 
-AstrNa 主要面向 AstrBot 当前 4.x 版本。当前正式版 `1.8.5` 已在 AstrBot `4.30.4` 源码环境中完成全量回归，并对 `4.30.0`–`4.30.3` 各正式版及旧版 `4.29.4` 做定向兼容验证；旧宿主缺少新入口时按能力保留原有处理。
+AstrNa `1.8.6` 已在 AstrBot `4.30.5` 源码环境中完成全量回归。旧版宿主沿用原有的帮助参数、模型调用和历史保存入口。
+
+与 Antigravity ACP `0.15.4`、`0.15.5` 共用时，两个插件可以按任意顺序加载。若此前遇到 [#10](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa/issues/10) 的 `runner.reset` 签名错误，更新并重载 AstrNa 后再加载 ACP 即可，无需关闭历史或群聊上下文优化。
 
 部分能力依赖平台：
 
@@ -535,7 +543,9 @@ AstrNa 主要面向 AstrBot 当前 4.x 版本。当前正式版 `1.8.5` 已在 A
 
 ## 验证状态
 
-本版在 AstrBot `4.30.4` 源码环境中验证。绑定源码时，`ASTRBOT_SOURCE_PATH` 与 `PYTHONPATH` 必须同时指向目标版本，避免测试收集阶段提前缓存其他宿主。下面的 `/path/to/AstrBot` 应替换为实际源码目录，Python 环境需安装该宿主的测试依赖：
+AstrNa `1.8.6` 在 AstrBot `4.29.0` 至 `4.30.5` 各正式版通过全量回归。`4.25.5` 至 `4.28.2` 各正式版通过了本次指令、唤醒、聊天输出和历史处理的定向回归。ACP 加载顺序与重载使用实际适配代码和离线模型验证。
+
+绑定源码时，`ASTRBOT_SOURCE_PATH` 与 `PYTHONPATH` 必须同时指向目标版本，避免测试收集阶段提前缓存其他宿主。下面的 `/path/to/AstrBot` 应替换为实际源码目录，Python 环境需安装该宿主的测试依赖：
 
 ```bash
 TMPDIR=/tmp PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -rs -p no:cacheprovider
@@ -546,6 +556,10 @@ ruff check .
 python -m compileall -q astrna main.py
 git diff --check
 ```
+
+`1.8.6` 修复与 Antigravity ACP 的加载顺序冲突，支持在内置指令白名单中放行 `/sandbox`，修复 `/help` 报错、群聊唤醒和白名单开关生效延迟、图文合并转发丢失历史图片标记的问题。收录 [PR #9](https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_AstrNa/pull/9)，关闭「优化回复历史标记」后，AstrNa 不再为这项功能挂载引用处理和历史保存入口。
+
+历史（`1.8.5`）已在 AstrBot `4.30.4` 源码环境中完成全量回归，并对 `4.30.0`–`4.30.3` 各正式版及旧版 `4.29.4` 做定向兼容验证。
 
 `1.8.5` 将工具历史、图片历史与群聊临时背景的纯模型优化移到独立出站副本，避免为 Token 优化额外生成完整历史快照；修复群并发回收误判导致的整轮失忆。后台图片转述采用保存补等 60 秒、任务总预算 90 秒，摘要精确绑定本轮消息并支持后续对话和重启读取。另修复跨模型历史清理、同名 XML 误删、展示变化导致的冗余快照及分段部分投递误写全文的问题。
 
